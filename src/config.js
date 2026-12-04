@@ -1,0 +1,8 @@
+// Google OAuth "Web application" client ID. This is not a secret: it only
+// works from the web addresses listed on the client in Google Cloud.
+// It can also be pasted in the app's Settings screen.
+export const GOOGLE_CLIENT_ID = '';
+
+export function clientId() {
+  return localStorage.getItem('googleClientId') || GOOGLE_CLIENT_ID;
+}

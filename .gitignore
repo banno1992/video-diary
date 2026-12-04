@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+# Never commit media or exports
+*.mp4
+*.mov
+*.jpg
+*.jpeg
+*.heic
+*.png
+!public/icons/*.png
+*.jsx
+.env*
