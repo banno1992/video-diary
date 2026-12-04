@@ -70,6 +70,7 @@ export function buildAeScript(project, from, to) {
     },
     days: entries,
   };
+  data.textsJson = JSON.stringify(entries.map((e) => e.text));
 
   return `// Video Diary - After Effects builder
 // Made by the Video Diary app. In After Effects choose
@@ -130,39 +131,66 @@ for (i = 0; i < D.days.length; i++) {
   }
 }
 
-if (D.text.visible) {
-  var tl = comp.layers.addText("Date");
-  tl.name = "Date";
-  var st = tl.property("ADBE Text Properties").property("ADBE Text Document");
-  for (i = 0; i < D.days.length; i++) {
-    var td = st.value;
-    td.resetCharStyle && td.resetCharStyle();
-    td.text = D.days[i].text;
-    try { td.font = D.text.font; } catch (e) {}
-    td.fontSize = D.text.size;
-    td.applyFill = true;
-    td.fillColor = D.text.color;
-    td.applyStroke = false;
-    td.tracking = D.text.tracking;
-    try { td.autoLeading = false; td.leading = D.text.leading; } catch (e2) {}
-    td.justification = D.text.justify === "left" ? ParagraphJustification.LEFT_JUSTIFY :
-      D.text.justify === "right" ? ParagraphJustification.RIGHT_JUSTIFY : ParagraphJustification.CENTER_JUSTIFY;
-    st.setValueAtTime(D.days[i].t, td);
-  }
-  // Place the middle of the text block where it sits in the app.
-  var lines = D.days.length ? D.days[0].text.split("\\r").length : 1;
-  var baseline = D.text.y - (lines - 1) * D.text.leading / 2 + D.text.size * 0.35;
-  tl.property("ADBE Transform Group").property("ADBE Position").setValue([D.text.x, baseline]);
-  if (D.text.shadow) {
-    var sh = tl.property("ADBE Effect Parade").addProperty("ADBE Drop Shadow");
-    sh.property("ADBE Drop Shadow-0002").setValue(140);
-    sh.property("ADBE Drop Shadow-0003").setValue(180);
-    sh.property("ADBE Drop Shadow-0004").setValue(Math.round(D.text.size * 0.04));
-    sh.property("ADBE Drop Shadow-0005").setValue(Math.round(D.text.size * 0.25));
-  }
+// ---- Date: one "Date Controls" null drives the date on every day ----
+try { proj.expressionEngine = "javascript-1.0"; } catch (eEng) {}
+var lines = D.days.length ? D.days[0].text.split("\\r").length : 1;
+var baseline = D.text.y - (lines - 1) * D.text.leading / 2 + D.text.size * 0.35;
+
+var ctl = comp.layers.addNull();
+ctl.name = "Date Controls";
+ctl.label = 9;
+var fx = ctl.property("ADBE Effect Parade");
+function addCtl(match, name, value) {
+  var e = fx.addProperty(match);
+  e.name = name;
+  e.property(1).setValue(value);
+  return e;
 }
+addCtl("ADBE Checkbox Control", "Show Date", D.text.visible ? 1 : 0);
+addCtl("ADBE Slider Control", "Font Size", D.text.size);
+addCtl("ADBE Point Control", "Position", [D.text.x, baseline]);
+addCtl("ADBE Color Control", "Colour", D.text.color);
+addCtl("ADBE Slider Control", "Tracking", D.text.tracking);
+addCtl("ADBE Slider Control", "Line Spacing", D.text.leading);
+addCtl("ADBE Slider Control", "Shadow Opacity", D.text.shadow ? 55 : 0);
+
+var tl = comp.layers.addText("Date");
+tl.name = "Date (set the font in the Character panel)";
+var st = tl.property("ADBE Text Properties").property("ADBE Text Document");
+var td = st.value;
+try { td.font = D.text.font; } catch (eFont) {}
+td.fontSize = D.text.size;
+td.applyFill = true;
+td.fillColor = D.text.color;
+td.applyStroke = false;
+td.justification = D.text.justify === "left" ? ParagraphJustification.LEFT_JUSTIFY :
+  D.text.justify === "right" ? ParagraphJustification.RIGHT_JUSTIFY : ParagraphJustification.CENTER_JUSTIFY;
+st.setValue(td);
+
+// The wording for each second lives in this expression; style comes from the controls.
+var C = 'thisComp.layer("Date Controls").effect';
+st.expression =
+  'var c = ' + C + ';\\n' +
+  'var days = ' + D.textsJson + ';\\n' +
+  'var i = Math.max(0, Math.min(days.length - 1, Math.floor(time + 0.0001)));\\n' +
+  'style.setText(days[i])\\n' +
+  '  .setFontSize(c("Font Size")("Slider"))\\n' +
+  '  .setFillColor(c("Colour")("Color").slice(0, 3))\\n' +
+  '  .setTracking(c("Tracking")("Slider"))\\n' +
+  '  .setAutoLeading(false)\\n' +
+  '  .setLeading(c("Line Spacing")("Slider"));';
+var xf2 = tl.property("ADBE Transform Group");
+xf2.property("ADBE Position").expression = C + '("Position")("Point");';
+xf2.property("ADBE Opacity").expression = C + '("Show Date")("Checkbox") * 100;';
+var sh = tl.property("ADBE Effect Parade").addProperty("ADBE Drop Shadow");
+sh.property("ADBE Drop Shadow-0003").setValue(180);
+sh.property("ADBE Drop Shadow-0004").setValue(Math.round(D.text.size * 0.04));
+sh.property("ADBE Drop Shadow-0005").setValue(Math.round(D.text.size * 0.25));
+sh.property("ADBE Drop Shadow-0002").expression = C + '("Shadow Opacity")("Slider") * 2.55;';
+ctl.moveToBeginning();
 
 app.endUndoGroup();
+
 comp.openInViewer();
 var msg = "Built " + D.days.length + " days in comp '" + D.name + "'.";
 if (missing.length) {

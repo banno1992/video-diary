@@ -7,6 +7,7 @@ import * as G from '../google.js';
 import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog } from '../ui.js';
 import { addDays, diffDays } from '../dates.js';
 import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, ensureFont, kenBurnsZoom, photoAt } from '../compose.js';
+import { createScrubber } from '../scrubber.js';
 import { thumbTile, importButtons, dayLabel, usedSourceIds } from './inbox.js';
 
 const PW = 540, PH = 960; // preview canvas size (half of 1080x1920)
@@ -62,9 +63,17 @@ export async function dayView(key, params) {
   function frame(now) {
     raf = requestAnimationFrame(frame);
     drawEmpty(ctx, PW, PH);
-    if (st.mode === 'video' && video.readyState >= 2) {
-      if (st.playing && video.currentTime >= st.start + 1) video.currentTime = st.start;
-      drawSource(ctx, video, video.videoWidth, video.videoHeight, PW, PH, st.view);
+    if (st.mode === 'video') {
+      const ready = video.readyState >= 2;
+      if (ready && st.playing && video.currentTime >= st.start + 1) video.currentTime = st.start;
+      scrubber?.setPlayhead(st.playing ? video.currentTime : null);
+      // While the real video is still seeking, show the cached low-res still.
+      const quick = (seeking || scrubber?.dragging) && scrubber?.frameAt(st.start);
+      if (quick && (!ready || Math.abs(video.currentTime - st.start) > 0.04)) {
+        drawSource(ctx, quick, quick.width, quick.height, PW, PH, st.view);
+      } else if (ready) {
+        drawSource(ctx, video, video.videoWidth, video.videoHeight, PW, PH, st.view);
+      }
     } else if (st.mode === 'photos' && st.photos.length) {
       if (st.playing) {
         const t = ((now - st.playStart) / 1000) % 1;
@@ -136,9 +145,32 @@ export async function dayView(key, params) {
     if (v) zoomSlider.value = v.zoom;
   }
 
+  // ---------- seeking (one seek at a time, always to the latest position) ----------
+  let scrubber = null;
+  let seeking = false;
+  let pendingSeek = null;
+  function requestSeek(t) {
+    pendingSeek = t;
+    if (!seeking) nextSeek();
+  }
+  function nextSeek() {
+    if (pendingSeek == null) { seeking = false; return; }
+    seeking = true;
+    video.currentTime = pendingSeek;
+    pendingSeek = null;
+  }
+  video.addEventListener('seeked', nextSeek);
+
+  const startLabel = h('span', {});
+  function updateStartLabel() {
+    startLabel.textContent = `Start at ${st.start.toFixed(2)}s of ${st.duration.toFixed(1)}s`;
+  }
+
   // ---------- loading sources ----------
   async function loadVideo(blob, { sourceId = null, isCut = false, start = 0, view = DEFAULT_VIEW, audio = true } = {}) {
     stopPlay();
+    scrubber?.dispose();
+    scrubber = null;
     st.mode = 'video';
     st.photos = [];
     Object.assign(st, { videoBlob: blob, sourceId, isCut, start, view: { ...view }, audio });
@@ -149,6 +181,13 @@ export async function dayView(key, params) {
     });
     st.duration = video.duration;
     video.currentTime = start;
+    if (!isCut) {
+      scrubber = createScrubber({
+        blob, duration: st.duration, start,
+        onScrub: (t) => { st.start = t; st.dirty = true; if (st.playing) stopPlay(), renderControls(); updateStartLabel(); requestSeek(t); },
+        onCommit: (t) => requestSeek(t),
+      });
+    }
     renderControls();
   }
 
@@ -157,6 +196,8 @@ export async function dayView(key, params) {
       stopPlay();
       st.mode = 'photos';
       st.photos = [];
+      scrubber?.dispose();
+      scrubber = null;
       video.removeAttribute('src');
     }
     if (st.photos.length >= MAX_PHOTOS) return toast(`Up to ${MAX_PHOTOS} photos per day.`);
@@ -208,9 +249,10 @@ export async function dayView(key, params) {
   function seekTo(t) {
     st.start = Math.max(0, Math.min(Math.max(0, st.duration - 1), t));
     st.dirty = true;
-    stopPlay();
-    video.currentTime = st.start;
-    renderControls();
+    if (st.playing) { stopPlay(); renderControls(); }
+    scrubber?.setStart(st.start);
+    updateStartLabel();
+    requestSeek(st.start);
   }
 
   function renderControls() {
@@ -218,20 +260,16 @@ export async function dayView(key, params) {
     const zoomRow = h('label', { class: 'field' }, h('span', {}, 'Zoom (or pinch / drag the picture)'), zoomSlider);
     syncZoomSlider();
     if (st.mode === 'video') {
-      const maxStart = Math.max(0, st.duration - 1);
-      const scrub = h('input', {
-        type: 'range', min: 0, max: maxStart, step: 1 / 30, value: st.start, class: 'slider',
-        disabled: st.isCut,
-        oninput: () => seekTo(Number(scrub.value)),
-      });
+      updateStartLabel();
       const step = (d) => h('button', { class: 'btn small', disabled: st.isCut, onclick: () => seekTo(st.start + d) },
         `${d > 0 ? '+' : '−'}${Math.abs(d) >= 1 ? Math.abs(d) + 's' : Math.abs(d) < 0.05 ? '1 frame' : Math.abs(d) + 's'}`);
       fill(controls, 
         st.isCut
           ? h('p', { class: 'muted small' }, 'This is the saved 1-second clip. ',
             st.sourceId ? h('button', { class: 'link', onclick: reopenOriginal }, 'Choose a different second') : 'The original video is no longer on this device, so you can change the framing and sound only.')
-          : h('label', { class: 'field' },
-            h('span', {}, `Start at ${st.start.toFixed(2)}s of ${st.duration.toFixed(1)}s`), scrub,
+          : h('div', { class: 'field' },
+            startLabel, scrubber?.el,
+            h('p', { class: 'muted small' }, 'Drag the box to choose your second.'),
             h('div', { class: 'row wrap' }, step(-1), step(-0.1), step(-1 / 30), step(1 / 30), step(0.1), step(1))),
         h('div', { class: 'row wrap' }, playBtn,
           h('label', { class: 'check' }, h('input', {
@@ -426,6 +464,7 @@ export async function dayView(key, params) {
   return {
     el,
     cleanup: () => {
+      scrubber?.dispose();
       cancelAnimationFrame(raf);
       video.pause();
       video.removeAttribute('src');

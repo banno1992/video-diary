@@ -74,7 +74,7 @@ export function thumbTile(item, { selected = false, used = false, onclick } = {}
     title: item.name,
   },
   item.thumb ? h('img', { src: objectUrl(item.thumb), alt: '', loading: 'lazy' }) : h('span', {}, item.kind),
-  item.kind === 'video' ? h('span', { class: 'badge-tl' }, `▶ ${fmtTime(item.duration)}`) : null,
+  item.kind === 'video' ? h('span', { class: 'badge-tl' }, `${item.live ? 'LIVE ' : '▶ '}${item.duration < 10 ? item.duration.toFixed(1) + 's' : fmtTime(item.duration)}`) : null,
   used ? h('span', { class: 'badge-br' }, '✓ used') : null);
 }
 

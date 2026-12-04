@@ -79,23 +79,114 @@ async function photoInfo(file) {
   return info;
 }
 
+// ---------- iPhone photos (HEIC) ----------
+
+export const isHeicFile = (file) =>
+  /image\/hei[cf]/i.test(file.type || '') || /\.(heic|heif)$/i.test(file.name || '');
+
+// Chrome can't open HEIC, so convert it to JPEG (decoder loads only when needed).
+async function heicToJpeg(file) {
+  const { heicTo } = await import('heic-to');
+  const blob = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.92 });
+  return new File([blob], (file.name || 'photo').replace(/\.(heic|heif)$/i, '') + '.jpg', {
+    type: 'image/jpeg', lastModified: file.lastModified,
+  });
+}
+
+// ---------- Live / Motion Photos ----------
+// Android "Motion Photos" (and iPhone Live Photos once Google Photos has
+// turned them into one) keep a short video inside the photo file, at the end.
+// https://developer.android.com/media/platform/motion-photo-format
+
+function findBytes(buf, pattern, from = 0) {
+  outer: for (let i = from; i <= buf.length - pattern.length; i++) {
+    for (let j = 0; j < pattern.length; j++) if (buf[i + j] !== pattern[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+export async function extractMotionVideo(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const text = new TextDecoder('latin1').decode(buf.subarray(0, Math.min(buf.length, 1 << 20)));
+  let start = -1;
+
+  // 1. Current format: an XMP item with Semantic="MotionPhoto" and its Length.
+  const tag = text.match(/<[^<>]*Semantic="MotionPhoto"[^<>]*>/);
+  const len = tag && tag[0].match(/Length="(\d+)"/);
+  if (len) start = buf.length - Number(len[1]);
+  // 2. Older Google cameras: MicroVideoOffset = bytes from the end.
+  if (start < 0) {
+    const off = text.match(/MicroVideoOffset="(\d+)"/);
+    if (off) start = buf.length - Number(off[1]);
+  }
+  // 3. Samsung: video follows a "MotionPhoto_Data" marker.
+  if (start < 0) {
+    const marker = new TextEncoder().encode('MotionPhoto_Data');
+    const i = findBytes(buf, marker, buf.length > 8e6 ? buf.length - 8e6 : 0);
+    if (i >= 0) start = i + marker.length;
+  }
+  // 4. Last resort: an MP4 header ('ftyp') after the picture data.
+  if (start < 0) {
+    const ftyp = new TextEncoder().encode('ftyp');
+    let i = findBytes(buf, ftyp, 64);
+    if (i >= 4) start = i - 4;
+  }
+  if (start <= 0 || start >= buf.length - 1000) return null;
+
+  const video = new Blob([buf.subarray(start)], { type: 'video/mp4' });
+  // Check it really is a playable video before using it.
+  const input = new Input({ source: new BlobSource(video), formats: ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) return null;
+    const base = (file.name || 'photo').replace(/\.[^.]+$/, '');
+    return new File([video], `${base}_motion.mp4`, { type: 'video/mp4', lastModified: file.lastModified });
+  } catch {
+    return null;
+  } finally {
+    input.dispose?.();
+  }
+}
+
 // ---------- inbox ----------
 
 // Adds files to the inbox. Returns the new inbox items.
 export async function importFiles(files, { onProgress } = {}) {
   const added = [];
+  // Photo names in this batch, so an iPhone Live Photo's .MOV can be marked as "live".
+  const base = (n) => (n || '').replace(/\.[^.]+$/, '').toLowerCase();
+  const photoNames = new Set([...files].filter((f) => !isVideo(f)).map((f) => base(f.name)));
+  // Photos first, so a Live Photo's video can borrow the photo's date.
+  const queue = [...files].sort((a, b) => isVideo(a) - isVideo(b));
+  const photoDates = new Map();
   let i = 0;
-  for (const file of files) {
-    onProgress?.(i++, files.length, file.name);
+  while (queue.length) {
+    let file = queue.shift();
+    onProgress?.(i++, i + queue.length, file.name);
     try {
       const video = isVideo(file);
+      const live = !!file.isMotion || (video && photoNames.has(base(file.name)));
+      let date = file.takenAtHint ? new Date(file.takenAtHint) : null;
+      if (!video) {
+        date = date || (await photoDate(file));
+        // Pull out the moving part of a Motion / Live Photo as its own item.
+        const motion = await extractMotionVideo(file).catch(() => null);
+        if (motion) {
+          motion.isMotion = true;
+          motion.takenAtHint = (date || new Date(file.lastModified || Date.now())).getTime();
+          queue.unshift(motion);
+        }
+        if (isHeicFile(file)) file = await heicToJpeg(file);
+      }
       const info = video ? await videoInfo(file) : await photoInfo(file);
-      const date =
-        (file.takenAtHint ? new Date(file.takenAtHint) : null) ||
-        (video ? info.date : await photoDate(file)) ||
+      date = date ||
+        (video ? info.date || photoDates.get(base(file.name)) : null) ||
         dateFromName(file.name) ||
         (file.lastModified ? new Date(file.lastModified) : new Date());
+      if (!video) photoDates.set(base(file.name), date);
       const item = {
+        live,
         id: uid(),
         kind: video ? 'video' : 'photo',
         name: file.name || (video ? 'video.mp4' : 'photo.jpg'),
@@ -152,6 +243,8 @@ export async function cutClip(blob, start, { duration = 1, outW = 1080, outH = 1
   const track = await input.getPrimaryVideoTrack();
   const w = await track.getDisplayWidth();
   const h = await track.getDisplayHeight();
+  const total = await input.computeDuration();
+  start = Math.max(0, Math.min(start, total - 0.05));
   // Keep enough resolution to zoom in 1.25x without going soft.
   const cover = Math.max(outW / w, outH / h);
   const s = Math.min(1, cover * 1.25);
@@ -162,7 +255,7 @@ export async function cutClip(blob, start, { duration = 1, outW = 1080, outH = 1
   const conversion = await Conversion.init({
     input,
     output,
-    trim: { start, end: start + duration },
+    trim: { start, end: Math.min(start + duration, total) },
     video: {
       width: even(w * s),
       height: even(h * s),
