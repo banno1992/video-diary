@@ -1,10 +1,10 @@
-// A strip of stills under the preview, with a box showing the chosen second.
-// Low-res frames are decoded once in the background, so dragging shows a
-// picture straight away instead of waiting for the full video to seek.
+// A strip of stills under the preview, with a draggable 1s window, tactile
+// sage handles, floating timestamp tooltip, optional audio activity waveform,
+// and a marker for the auto-suggested second.
 import { Input, BlobSource, ALL_FORMATS, CanvasSink, EncodedPacketSink } from 'mediabunny';
 import { h } from './ui.js';
 
-const STRIP_H = 56;
+const STRIP_H = 58;
 const FRAME_MAX = 240; // longest side of the cached frames, px
 const MAX_FRAMES = 400;
 
@@ -13,6 +13,8 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
   let aspect = 16 / 9;
   let startT = start;
   let playhead = null;
+  let suggestedT = null;
+  let audioBins = null;
   let disposed = false;
   let firstTs = 0;
 
@@ -21,20 +23,35 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
   const head = h('div', { class: 'strip-head' });
   const shadeL = h('div', { class: 'strip-shade' });
   const shadeR = h('div', { class: 'strip-shade' });
-  const el = h('div', { class: 'strip', style: { height: `${STRIP_H}px` } }, strip, shadeL, shadeR, win, head);
+  const pin = h('div', { class: 'strip-pin', hidden: true });
+  const tooltip = h('div', { class: 'strip-tooltip', hidden: true });
+  const bar = h('div', { class: 'strip', style: { height: `${STRIP_H}px` } }, strip, shadeL, shadeR, pin, win, head);
+  const el = h('div', { class: 'strip-wrap' }, tooltip, bar);
 
   const maxStart = () => Math.max(0, duration - windowLen);
-  const width = () => el.clientWidth || 300;
+  const width = () => bar.clientWidth || 300;
 
   function layout() {
     const w = width();
-    const left = duration ? (startT / duration) * w : 0;
-    const ww = Math.max(14, duration ? (windowLen / duration) * w : w);
+    const ww = Math.max(36, duration ? (windowLen / duration) * w : w);
+    const rawLeft = duration ? (startT / duration) * w : 0;
+    const left = Math.min(Math.max(0, w - ww), Math.max(0, rawLeft));
     Object.assign(win.style, { left: `${left}px`, width: `${ww}px` });
     Object.assign(shadeL.style, { left: '0', width: `${left}px` });
     Object.assign(shadeR.style, { left: `${left + ww}px`, right: '0' });
     head.style.display = playhead == null ? 'none' : 'block';
-    if (playhead != null) head.style.left = `${(playhead / duration) * w}px`;
+    if (playhead != null && duration) {
+      const frac = Math.max(0, Math.min(1, (playhead - startT) / windowLen));
+      head.style.left = `${left + frac * ww}px`;
+    }
+    if (suggestedT != null && duration) {
+      pin.hidden = false;
+      pin.style.left = `${((suggestedT + windowLen / 2) / duration) * w}px`;
+    } else {
+      pin.hidden = true;
+    }
+    tooltip.style.left = `${Math.min(w - 28, Math.max(28, left + ww / 2))}px`;
+    tooltip.textContent = `${startT.toFixed(2)}s`;
   }
 
   let drawQueued = false;
@@ -49,18 +66,29 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
       if (strip.width !== W) strip.width = W;
       if (strip.height !== H) strip.height = H;
       const ctx = strip.getContext('2d');
-      ctx.fillStyle = '#111';
+      ctx.fillStyle = '#23201b';
       ctx.fillRect(0, 0, W, H);
-      if (!frames.length) return;
-      const tileW = Math.max(16, H * aspect);
-      const n = Math.ceil(W / tileW);
-      for (let i = 0; i < n; i++) {
-        const f = frameAt(((i + 0.5) / n) * duration);
-        if (!f) continue;
-        // cover-fit each still into its tile
-        const s = Math.max(tileW / f.width, H / f.height);
-        const sw = tileW / s, sh = H / s;
-        ctx.drawImage(f, (f.width - sw) / 2, (f.height - sh) / 2, sw, sh, i * tileW, 0, tileW, H);
+      if (frames.length) {
+        const tileW = Math.max(16, H * aspect);
+        const n = Math.ceil(W / tileW);
+        for (let i = 0; i < n; i++) {
+          const f = frameAt(((i + 0.5) / n) * duration);
+          if (!f) continue;
+          const s = Math.max(tileW / f.width, H / f.height);
+          const sw = tileW / s, sh = H / s;
+          ctx.drawImage(f, (f.width - sw) / 2, (f.height - sh) / 2, sw, sh, i * tileW, 0, tileW, H);
+        }
+      }
+      // Draw subtle audio activity bars along the bottom when available.
+      if (audioBins?.length) {
+        ctx.fillStyle = 'rgba(255, 253, 249, 0.58)';
+        const barStep = Math.max(4 * dpr, W / Math.min(audioBins.length, 90));
+        const barW = Math.max(2 * dpr, barStep * 0.45);
+        for (let x = 2 * dpr; x < W - 2 * dpr; x += barStep) {
+          const idx = Math.min(audioBins.length - 1, Math.floor((x / W) * audioBins.length));
+          const bh = (3 + audioBins[idx] * 14) * dpr;
+          ctx.fillRect(x, H - bh - 2 * dpr, barW, bh);
+        }
       }
     });
   }
@@ -86,24 +114,26 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
   // ---------- dragging ----------
   let drag = null;
   function timeAt(clientX) {
-    const r = el.getBoundingClientRect();
+    const r = bar.getBoundingClientRect();
     return ((clientX - r.left) / r.width) * duration;
   }
-  el.addEventListener('pointerdown', (e) => {
-    el.setPointerCapture(e.pointerId);
+  bar.addEventListener('pointerdown', (e) => {
+    bar.setPointerCapture(e.pointerId);
     const t = timeAt(e.clientX);
     const inside = t >= startT && t <= startT + windowLen;
     drag = { offset: inside ? t - startT : windowLen / 2 };
+    tooltip.hidden = false;
     move(e);
   });
-  el.addEventListener('pointermove', (e) => drag && move(e));
+  bar.addEventListener('pointermove', (e) => drag && move(e));
   const end = () => {
     if (!drag) return;
     drag = null;
+    tooltip.hidden = true;
     onCommit?.(startT);
   };
-  el.addEventListener('pointerup', end);
-  el.addEventListener('pointercancel', end);
+  bar.addEventListener('pointerup', end);
+  bar.addEventListener('pointercancel', end);
   function move(e) {
     setStart(timeAt(e.clientX) - drag.offset);
     onScrub?.(startT);
@@ -115,7 +145,7 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
   }
 
   const ro = new ResizeObserver(() => { layout(); drawStrip(); });
-  ro.observe(el);
+  ro.observe(bar);
 
   // ---------- background decoding ----------
   (async () => {
@@ -170,6 +200,8 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
     el,
     frameAt,
     setStart,
+    setSuggested(t) { suggestedT = t; layout(); },
+    setAudioLevels(bins) { audioBins = bins; drawStrip(); },
     get start() { return startT; },
     get dragging() { return !!drag; },
     setPlayhead(t) { playhead = t; layout(); },

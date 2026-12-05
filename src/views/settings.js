@@ -4,79 +4,202 @@ import * as S from '../sync.js';
 import * as M from '../media.js';
 import { appState } from '../state.js';
 import { GOOGLE_CLIENT_ID } from '../config.js';
-import { h, fill, toast, errorToast, confirmDialog, fmtBytes } from '../ui.js';
+import { h, fill, toast, confirmDialog, fmtBytes, toggleSwitch } from '../ui.js';
+import { icon } from '../icons.js';
 import { usedSourceIds } from './inbox.js';
 
 export async function settingsView() {
   const project = P.get();
   const s = project.settings;
-  const el = h('div', { class: 'settings pad' });
+  const el = h('div', { class: 'settings narrow stack' });
+
+  appState.setHero(
+    h('div', {},
+      h('h2', { class: 'hero-title' }, 'Settings'),
+      h('p', { class: 'hero-sub' }, 'Diary dates, backup & device storage'),
+    ),
+  );
+
+  async function computeStorage(inbox) {
+    let clipsBytes = 0;
+    let photosBytes = 0;
+    let inboxBytes = 0;
+    for (const it of inbox) inboxBytes += it.blob?.size || 0;
+    for (const [id, meta] of Object.entries(project.media || {})) {
+      const b = await M.getAssetBlob(id).catch(() => null);
+      if (!b) continue;
+      if (meta.kind === 'photo') photosBytes += b.size || 0;
+      else clipsBytes += b.size || 0;
+    }
+    const est = await navigator.storage?.estimate?.().catch(() => null);
+    return { clipsBytes, photosBytes, inboxBytes, totalKnown: clipsBytes + photosBytes + inboxBytes, est };
+  }
 
   async function render() {
-    const est = await navigator.storage?.estimate?.().catch(() => null);
     const inbox = await M.inboxItems();
     const used = usedSourceIds();
+    const usedInbox = inbox.filter((i) => used.has(i.id));
+    const usedBytes = usedInbox.reduce((acc, i) => acc + (i.blob?.size || 0), 0);
+    const { clipsBytes, photosBytes, inboxBytes, totalKnown, est } = await computeStorage(inbox);
     const last = S.lastSync();
-    const start = h('input', { type: 'date', class: 'input', value: s.startDate || '' });
-    const len = h('input', { type: 'number', class: 'input', min: 1, max: 1000, value: s.length });
-    const clientInput = h('input', { class: 'input', placeholder: '1234-abc.apps.googleusercontent.com', value: localStorage.getItem('googleClientId') || '' });
 
-    fill(el, 
-      h('h2', {}, 'Settings'),
-      h('section', { class: 'card' },
-        h('h3', {}, 'Diary dates'),
-        h('label', { class: 'field' }, h('span', {}, 'Start date'), start),
-        h('label', { class: 'field' }, h('span', {}, 'Number of days'), len),
-        h('button', { class: 'btn primary', onclick: async () => {
-          if (!start.value) return toast('Pick a start date');
-          await P.updateSettings({ startDate: start.value, length: Math.max(1, Number(len.value) || 365) });
-          toast('Saved');
-        } }, 'Save dates')),
+    const titleInput = h('input', { type: 'text', class: 'pill-input', value: s.title || 'Video Diary', placeholder: 'Video Diary' });
+    const start = h('input', { type: 'date', class: 'pill-input', value: s.startDate || '' });
+    const len = h('input', { type: 'number', class: 'pill-input', min: 1, max: 1000, value: s.length });
+    const kbVal = h('strong', {}, `${Math.round(s.kenBurns * 100)}%`);
+    const kbSlider = h('input', {
+      type: 'range', min: 0, max: 0.25, step: 0.01, value: s.kenBurns, class: 'slider',
+      oninput: (e) => { kbVal.textContent = `${Math.round(Number(e.target.value) * 100)}%`; },
+      onchange: (e) => P.updateSettings({ kenBurns: Number(e.target.value) }),
+    });
 
-      h('section', { class: 'card' },
-        h('h3', {}, 'Google Drive backup'),
+    const clientInput = h('input', {
+      class: 'pill-input',
+      placeholder: '1234-abc.apps.googleusercontent.com',
+      value: localStorage.getItem('googleClientId') || '',
+    });
+
+    const autoSyncSwitch = toggleSwitch({
+      checked: localStorage.getItem('autoSync') !== '0',
+      ariaLabel: 'Back up automatically after changes',
+      onchange: (on) => localStorage.setItem('autoSync', on ? '1' : '0'),
+    });
+
+    // Storage bar percentages
+    const denom = Math.max(1, totalKnown);
+    const clipsPct = (clipsBytes / denom) * 100;
+    const photosPct = (photosBytes / denom) * 100;
+    const inboxPct = (inboxBytes / denom) * 100;
+
+    // Hide install instructions when already running as an installed PWA
+    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+
+    const driveStatusPill = G.isSignedIn()
+      ? h('span', { class: 'pill-badge sage' }, 'Connected')
+      : G.isConfigured()
+        ? h('span', { class: 'pill-badge apricot' }, 'Ready to sync')
+        : h('span', { class: 'pill-badge lavender' }, 'Not configured');
+
+    fill(el,
+      // 1. Diary settings
+      h('section', { class: 'card stack-sm' },
+        h('span', { class: 'section-kicker' }, 'Your diary'),
+        h('label', { class: 'field' }, h('span', {}, 'Diary title'), titleInput),
+        h('div', { class: 'grid-2' },
+          h('label', { class: 'field' }, h('span', {}, 'Start date'), start),
+          h('label', { class: 'field' }, h('span', {}, 'Days'), len),
+        ),
+        h('div', { class: 'stack-xs', style: { paddingTop: '4px' } },
+          h('div', { class: 'row between' },
+            h('span', { class: 'small muted' }, 'Photo slow-zoom amount'),
+            kbVal,
+          ),
+          kbSlider,
+        ),
+        h('button', {
+          class: 'btn primary',
+          onclick: async () => {
+            if (!start.value) return toast('Pick a start date');
+            await P.updateSettings({
+              title: titleInput.value.trim() || 'Video Diary',
+              startDate: start.value,
+              length: Math.max(1, Number(len.value) || 365),
+            });
+            toast('Diary settings saved ✓');
+          },
+        }, 'Save diary settings'),
+      ),
+
+      // 2. Google Drive backup (hooks preserved for upcoming Google sign-in work)
+      h('section', { class: 'card stack-sm' },
+        h('div', { class: 'row between' },
+          h('span', { class: 'section-kicker' }, 'Google Drive backup'),
+          driveStatusPill,
+        ),
         !GOOGLE_CLIENT_ID && h('label', { class: 'field' },
-          h('span', {}, 'Google Client ID (from Google Cloud, see the setup guide)'), clientInput,
-          h('button', { class: 'btn small', onclick: () => {
-            localStorage.setItem('googleClientId', clientInput.value.trim());
-            toast('Saved');
-            render();
-          } }, 'Save ID')),
+          h('span', {}, 'Google Client ID (from Google Cloud)'),
+          h('div', { class: 'row' },
+            clientInput,
+            h('button', {
+              class: 'btn small sand',
+              onclick: () => {
+                localStorage.setItem('googleClientId', clientInput.value.trim());
+                toast('Client ID saved');
+                render();
+              },
+            }, 'Save'),
+          ),
+        ),
         G.isConfigured() ? [
-          h('p', {}, G.isSignedIn() ? 'Signed in ✓' : G.wasSignedIn() ? 'Signed in before. Tap Sync to reconnect.' : 'Not signed in.'),
+          h('p', { class: 'small' }, G.isSignedIn() ? 'Signed in to Google Drive ✓' : G.wasSignedIn() ? 'Signed in before. Tap Sync to reconnect.' : 'Not signed in yet.'),
           h('p', { class: 'muted small' }, last ? `Last synced ${new Date(last).toLocaleString()}` : 'Never synced'),
           h('div', { class: 'row wrap' },
-            h('button', { class: 'btn primary', onclick: async () => { await appState.syncNow(true); render(); } }, 'Sync now'),
-            G.isSignedIn() && h('button', { class: 'btn', onclick: () => { G.signOut(); render(); } }, 'Sign out')),
-          h('label', { class: 'check' }, h('input', {
-            type: 'checkbox', checked: localStorage.getItem('autoSync') !== '0',
-            onchange: (e) => localStorage.setItem('autoSync', e.target.checked ? '1' : '0'),
-          }), 'Back up automatically after changes'),
-          h('p', { class: 'muted small' }, 'Everything is kept in a "Video Diary" folder in your Google Drive. The app can only see files it made itself.'),
-        ] : h('p', { class: 'muted small' }, 'Add a Client ID to turn on backup and the Google Photos picker.'),
+            h('button', { class: 'btn primary', onclick: async () => { await appState.syncNow(true); render(); } }, icon('sync', 15), h('span', {}, 'Sync now')),
+            G.isSignedIn() && h('button', { class: 'btn sand', onclick: () => { G.signOut(); render(); } }, 'Sign out'),
+          ),
+          h('div', { class: 'row between', style: { paddingTop: '6px', borderTop: '1px solid var(--border)' } },
+            h('span', { class: 'small' }, 'Back up automatically after changes'),
+            autoSyncSwitch,
+          ),
+          h('p', { class: 'muted small' }, 'Everything is kept in a "Video Diary" folder in your Google Drive. The app can only see files it creates.'),
+        ] : h('p', { class: 'muted small' }, 'Add a Client ID to enable Drive backup and the Google Photos picker. Your diary works fully offline on this device in the meantime.'),
       ),
 
-      h('section', { class: 'card' },
-        h('h3', {}, 'This device'),
-        h('p', {}, `${inbox.length} item(s) in the inbox, ${inbox.filter((i) => used.has(i.id)).length} already used.`),
-        est && h('p', { class: 'muted small' }, `Using ${fmtBytes(est.usage || 0)} of storage on this device.`),
-        h('div', { class: 'row wrap' },
-          h('button', { class: 'btn', onclick: async () => {
-            const ids = inbox.filter((i) => used.has(i.id)).map((i) => i.id);
-            if (!ids.length) return toast('Nothing to clear');
-            if (!(await confirmDialog(`Remove ${ids.length} used original(s) from this device? Their saved clips and photos stay in the diary, but you won't be able to pick a different second from them.`, 'Remove'))) return;
-            for (const id of ids) await M.removeInbox(id);
+      // 3. Device storage breakdown
+      h('section', { class: 'card stack-sm' },
+        h('div', { class: 'row between' },
+          h('span', { class: 'section-kicker' }, 'Device storage'),
+          h('strong', { class: 'small' }, fmtBytes(totalKnown || est?.usage || 0)),
+        ),
+        totalKnown > 0 && h('div', { class: 'storage-bar', 'aria-hidden': 'true' },
+          clipsPct > 0 && h('div', { class: 'sb-clips', style: { width: `${clipsPct}%` } }),
+          photosPct > 0 && h('div', { class: 'sb-photos', style: { width: `${photosPct}%` } }),
+          inboxPct > 0 && h('div', { class: 'sb-inbox', style: { width: `${inboxPct}%` } }),
+        ),
+        h('div', { class: 'storage-legend small muted' },
+          h('span', {}, h('i', { class: 'dot-lg sb-clips' }), `1s Clips (${fmtBytes(clipsBytes)})`),
+          h('span', {}, h('i', { class: 'dot-lg sb-photos' }), `Photos (${fmtBytes(photosBytes)})`),
+          h('span', {}, h('i', { class: 'dot-lg sb-inbox' }), `Inbox (${fmtBytes(inboxBytes)})`),
+        ),
+        h('p', { class: 'muted small' }, `${inbox.length} item${inbox.length === 1 ? '' : 's'} in inbox · ${usedInbox.length} already used.`),
+        h('button', {
+          class: 'btn sand',
+          disabled: !usedInbox.length,
+          onclick: async () => {
+            if (!(await confirmDialog(
+              `Remove ${usedInbox.length} used original${usedInbox.length === 1 ? '' : 's'} (${fmtBytes(usedBytes)}) from this device? Saved 1-second clips and photos stay in your diary.`,
+              'Remove originals',
+              { title: 'Free up space' },
+            ))) return;
+            for (const it of usedInbox) await M.removeInbox(it.id);
             await appState.refreshInboxCount();
+            toast(`Freed ${fmtBytes(usedBytes)} ✓`);
             render();
-          } }, 'Free up space: remove used originals')),
+          },
+        }, usedInbox.length ? `Free up ${fmtBytes(usedBytes)}: remove used originals` : 'No used originals to remove'),
       ),
 
-      h('section', { class: 'card' },
-        h('h3', {}, 'Install on your phone'),
-        h('p', { class: 'small' }, 'In Chrome, tap ⋮ then "Add to Home screen" (or "Install app"). Once installed, Video Diary appears in the Share menu of Google Photos.'),
+      // 4. Smart Install card (hidden once installed)
+      !isStandalone && h('section', { class: 'card stack-sm' },
+        h('span', { class: 'section-kicker' }, 'Install on your phone'),
+        appState.installPrompt
+          ? [
+            h('p', { class: 'small muted' }, 'Install Video Diary as an app so it appears in the Share menu of Google Photos.'),
+            h('button', {
+              class: 'btn primary',
+              onclick: async () => {
+                appState.installPrompt.prompt();
+                await appState.installPrompt.userChoice.catch(() => {});
+                appState.installPrompt = null;
+                render();
+              },
+            }, 'Install Video Diary'),
+          ]
+          : h('p', { class: 'small muted' }, 'In Android Chrome, tap ⋮ then "Add to Home screen" (or "Install app"). Once installed, Video Diary appears in the Share menu of Google Photos.'),
       ),
     );
   }
+
   await render();
   return el;
 }

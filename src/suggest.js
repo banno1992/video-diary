@@ -65,13 +65,14 @@ const norm = (arr) => {
 };
 
 /** Returns the suggested start time (seconds) for a 1 s window. */
-export async function suggestSecond(blob, frames, duration, len = 1) {
+export async function suggestSecond(blob, frames, duration, len = 1, { onAudioLevels } = {}) {
   if (!frames?.length || duration <= len + 0.1) return 0;
   const a = analyseFrames(frames);
   const motion = norm(a.map((f) => f.motion));
   const sharp = norm(a.map((f) => f.sharp));
   const levels = await audioLevels(blob, duration);
   const loud = levels ? norm(levels) : null;
+  if (loud && onAudioLevels) onAudioLevels(loud);
 
   let best = 0, bestScore = -Infinity;
   for (let i = 0; i < a.length; i++) {

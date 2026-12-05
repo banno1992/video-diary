@@ -1,0 +1,70 @@
+# Handover Notes — Sage & Linen UX/UI Redesign
+
+This document summarizes the UX, UI, and visual redesign applied to **Video Diary** so future work (especially Google Sign-in & Google Drive backup) integrates cleanly without regressions.
+
+---
+
+## 1. Visual System & App Shell
+
+- **Theme**: Warm **Sage Olive & Linen Cream** palette defined in `src/styles.css` (`:root`):
+  - `--sage: #839562`, `--sage-dark: #6b7d4b`, `--sage-deep: #556639`, `--sage-tint: rgba(131, 149, 98, 0.15)`
+  - `--cream: #faf4eb` (main sheet), `--paper: #fffdf9` (cards/nav), `--sand: #f1e8da` (secondary surfaces)
+  - `--ink: #27241e`, `--muted: #7c7568`
+  - Status accents: `--apricot: #e6924f` (waiting/today), `--lavender: #8463cc` (status pill), `--danger: #c9524c`
+- **PWA Chrome**:
+  - `index.html` `<meta name="theme-color">` and `public/manifest.webmanifest` `theme_color` updated to `#839562`; `background_color` updated to `#faf4eb`.
+  - `public/sw.js` cache bumped from `video-diary-v1` → `video-diary-v2` so installed PWAs refresh cleanly.
+- **Two-Tone Shell (`src/main.js`)**:
+  - `#app` consists of `.topbar` (sage), `#hero.sage-hero` (per-view hero populated via `appState.setHero(...)`), `#sheet.sheet` (curved cream sheet `border-radius: 28px 28px 0 0` wrapping `#view`), and `.bottomnav` (mobile only; replaced by `.desknav` top pill bar at `≥ 860px`).
+  - When `!P.isSetUp()` (first-run Welcome screen), `#app.is-welcome` hides the header/hero/nav so the full linen cream onboarding screen fills the viewport.
+  - Views may return `{ el, fab, cleanup }` (the optional `fab` element is mounted on `#sheet` and cleaned up automatically on route change).
+
+---
+
+## 2. New & Modified Files
+
+| File | Summary of Changes |
+| --- | --- |
+| `src/icons.js` *(new)* | Inline SVG icon library (`icon(name, size, cls)`) replacing raw Unicode symbols across nav, buttons, and badges. |
+| `src/views/watch.js` *(new)* | Instant in-app **Watch Diary** keepsake player modal (`openWatchModal({ keys, title })`) playing saved 1s clips & Ken Burns photo days back-to-back on a 9:16 canvas without needing an MP4 render. |
+| `src/styles.css` | Complete Sage & Linen responsive stylesheet (CSS Grid 2-col desktop months, dark gradient cell scrims, pill-outlined inputs, olive toggle switches, desktop top pill nav, bottom sheets, Watch modal). |
+| `src/ui.js` | Single non-overlapping toast slot, `toggleSwitch()` helper, accessible `confirmDialog()` (Escape/backdrop close + optional 3rd action via `altLabel`), and `progressDialog(..., { withPreview: true })` for live frame previews. |
+| `src/state.js` | Tracks `waitingCount` (unassigned inbox items for nav badges), `badges[]` (mobile + desktop), `setHero`, `setBrandTitle`, `beforeRoute` (unsaved-edit route guard), `lastEditedDay` (preserves calendar focus when backfilling), and `installPrompt` (`beforeinstallprompt`). |
+| `src/project.js` | Backward-compatible defaults added in `defaultProject()`: `settings.title` (`'Video Diary'`) and `overlay.backdrop` (`false`). Existing IndexedDB/Drive projects merge cleanly in `P.load()`. |
+| `src/compose.js` | Supports `o.backdrop` (soft dark pill behind overlay text) and lazy Google Font loading (`loadFontStylesheet` on startup; `loadAllFontStylesheets` only when opening Date Style). |
+| `src/main.js` | New Sage & Linen shell, `routeSeq` guard against concurrent async route renders, `appState.beforeRoute` unsaved-edit check, honest **Sync status pill** (`Local only` / `Unsaved` / `Syncing…` / `Backed up`), and `beforeinstallprompt` capture. |
+| `src/scrubber.js` | 36px minimum touch target, sage grab handles, floating timestamp drag tooltip, `setSuggested(t)` pin marker, and `setAudioLevels(bins)` bottom waveform bars. |
+| `src/suggest.js` | Backward-compatible optional 5th argument `{ onAudioLevels }` to forward normalized audio loudness bins to the scrubber. |
+| `src/render.js` | Passes current `OffscreenCanvas` as optional 4th argument to `onProgress(done, total, eta, canvas)` for the live render preview thumbnail. |
+| `src/views/calendar.js` | Editorial Welcome setup screen (with diary name + pre-filled today start date), sage hero with **Watch** button & month-jump pills, Today/Waiting banner card, per-month Watch button & counts, CSS Grid months, cell scrims, and floating olive `+` FAB. |
+| `src/views/day.js` | Compact empty-day card (keeps clips above the fold), tap-to-play preview + bottom loop bar + rule-of-thirds framing guides, auto-loop on scrubber release, collapsible fine-tune steps, thumbnail multi-photo strip with left/right reorder, olive sound toggle, framing reset, dynamic `Save & next (<date>)` label, bottom-sheet "Other days" picker, desktop drag-and-drop, `?pick=` replace confirmation, and in-app unsaved-changes guard. |
+| `src/views/inbox.js` | Segmented `Waiting / All / Used` filter tabs, one-tap `Clear N used` cleanup, dismissible tip banner (`localStorage.hideInboxTip`), desktop drag-and-drop, and warm card grouping. |
+| `src/views/design.js` | Calls `loadAllFontStylesheets()`, adds 5 one-tap style presets, visual font cards, human-readable token chips, 6 quick position anchors, colour swatches + `Pill backdrop` toggle, and live centre-snap + safe-zone drag guides. |
+| `src/views/export.js` | One-tap date range preset chips, structured list-row card with olive switches, live preview frame in render progress modal, fixed video Blob URL leak (now uses `objectUrl(blob)`), diary title slug in export filenames, and collapsible After Effects accordion. |
+| `src/views/settings.js` | Diary title, dates, and Photo zoom amount (`kenBurns`, moved here from Date Style), preserved Google Drive backup section, live IndexedDB storage breakdown bar (`1s Clips` / `Photos` / `Inbox`), and smart PWA Install card (hidden when already installed; uses `installPrompt` when available). |
+
+---
+
+## 3. Integration Hooks for Upcoming Google Sign-In & Drive Backup
+
+No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db.js`, or `src/ae.js`. All Google/Drive UI hooks remain intact and ready:
+
+1. **Topbar Sync Status Pill (`src/main.js` — `updateSyncStatus()` & `runSync()`)**:
+   - Checks `G.isConfigured()`, `G.isSignedIn()`, `S.isDirty()`, and `S.lastSync()`.
+   - Displays `Local only` when `!G.isConfigured()`, `Unsaved` (warm apricot) when dirty or never synced, `Syncing…` while active, and `Backed up` when synced.
+   - Tapping calls `runSync(true)` (or directs to `#/settings` if unconfigured).
+2. **Settings Google Drive Card (`src/views/settings.js`)**:
+   - Reads `GOOGLE_CLIENT_ID` from `src/config.js` (shows Client ID input only when `GOOGLE_CLIENT_ID` is empty).
+   - Displays status badge (`Connected` / `Ready to sync` / `Not configured`), `Sync now`, `Sign out`, and the `autoSync` toggle (`localStorage.autoSync`).
+3. **Inbox & Export Drive Hooks**:
+   - `src/views/inbox.js` (`importButtons`) shows the `Google Photos` button automatically whenever `G.isConfigured()` is true.
+   - `src/views/export.js` shows the unbacked-media reminder and `Save to Google Drive` button automatically whenever `G.isConfigured()` is true.
+4. **Sync Schema Compatibility**:
+   - New fields `settings.title` and `overlay.backdrop` live inside `project.settings` and `project.overlay`, so `P.merge(local, remote)` syncs them automatically with zero changes needed in `sync.js`.
+
+---
+
+## 4. Verification Performed
+
+- `npm run build` passes cleanly (`dist/` generated in ~1.1s).
+- Verified live production bundle (`vite preview`) in headless Chrome at both mobile (`390×844`) and desktop (`1180×820`) viewports across Welcome, Calendar, Day Editor, Inbox, Date Style, Export, and Settings with zero console errors or warnings.

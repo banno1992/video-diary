@@ -156,7 +156,7 @@ export async function renderMp4({ project, from, to, getBlob, onProgress, signal
         loaded?.dispose();
       }
       const elapsed = (performance.now() - started) / 1000;
-      onProgress?.(i + 1, keys.length, (elapsed / (i + 1)) * (keys.length - i - 1));
+      onProgress?.(i + 1, keys.length, (elapsed / (i + 1)) * (keys.length - i - 1), canvas);
     }
     await output.finalize();
   } catch (err) {

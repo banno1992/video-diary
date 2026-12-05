@@ -1,6 +1,6 @@
 // Service worker: makes the app work offline and receives files shared
 // from other apps (e.g. Google Photos > Share > Video Diary).
-const CACHE = 'video-diary-v1';
+const CACHE = 'video-diary-v2';
 const DB_NAME = 'video-diary'; // keep in sync with src/db.js
 const DB_VERSION = 1;
 const STORES = ['kv', 'inbox', 'assets', 'shared'];

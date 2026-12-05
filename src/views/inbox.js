@@ -1,11 +1,12 @@
 // The inbox holds photos and videos brought into the app (shared from
-// Google Photos, picked from files, or downloaded via the Google Photos
-// picker), grouped by the day they were taken.
+// Google Photos, picked from files, dragged in, or downloaded via the
+// Google Photos picker), grouped by the day they were taken.
 import * as M from '../media.js';
 import * as G from '../google.js';
 import * as P from '../project.js';
 import { appState } from '../state.js';
 import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog, fmtTime } from '../ui.js';
+import { icon } from '../icons.js';
 import { fromKey, monthName, weekdayName } from '../dates.js';
 
 export function dayLabel(key) {
@@ -30,7 +31,7 @@ export async function importWithProgress(files) {
   }
 }
 
-export function importButtons(onAdded) {
+export function importButtons(onAdded, { compact = false } = {}) {
   const fileInput = h('input', {
     type: 'file', accept: 'video/*,image/*', multiple: true, hidden: true,
     onchange: async () => {
@@ -40,7 +41,7 @@ export function importButtons(onAdded) {
     },
   });
   const photosBtn = h('button', {
-    class: 'btn',
+    class: compact ? 'hero-btn' : 'btn',
     onclick: async () => {
       const prog = progressDialog('Google Photos', { cancellable: true });
       try {
@@ -59,22 +60,32 @@ export function importButtons(onAdded) {
         } else errorToast(err);
       }
     },
-  }, 'Google Photos picker');
+  }, compact ? 'Google Photos' : 'Google Photos picker');
+
+  if (compact) {
+    return h('div', { class: 'row' },
+      fileInput,
+      G.isConfigured() ? photosBtn : null,
+      h('button', { class: 'hero-btn solid', onclick: () => fileInput.click() }, icon('plus', 15), h('span', {}, 'Add')),
+    );
+  }
+
   return h('div', { class: 'row wrap' },
     fileInput,
-    h('button', { class: 'btn primary', onclick: () => fileInput.click() }, '+ Add photos / videos'),
+    h('button', { class: 'btn primary', onclick: () => fileInput.click() }, icon('plus', 16), h('span', {}, 'Add photos / videos')),
     G.isConfigured() ? photosBtn : null,
   );
 }
 
-export function thumbTile(item, { selected = false, used = false, onclick } = {}) {
+export function thumbTile(item, { selected = false, used = false, onclick, badgeText = null } = {}) {
   return h('button', {
     class: `tile${selected ? ' selected' : ''}${used ? ' used' : ''}`,
     onclick,
     title: item.name,
   },
-  item.thumb ? h('img', { src: objectUrl(item.thumb), alt: '', loading: 'lazy' }) : h('span', {}, item.kind),
+  item.thumb ? h('img', { src: objectUrl(item.thumb), alt: '', loading: 'lazy' }) : h('span', { class: 'small muted' }, item.kind),
   item.kind === 'video' ? h('span', { class: 'badge-tl' }, `${item.live ? 'LIVE ' : '▶ '}${item.duration < 10 ? item.duration.toFixed(1) + 's' : fmtTime(item.duration)}`) : null,
+  badgeText ? h('span', { class: 'badge-bl' }, badgeText) : null,
   used ? h('span', { class: 'badge-br' }, '✓ used') : null);
 }
 
@@ -90,69 +101,193 @@ export function usedSourceIds() {
 
 export async function inboxView() {
   let items = await M.inboxItems();
+  let filter = 'waiting'; // 'waiting' | 'all' | 'used'
   let selecting = false;
   const selected = new Set();
-  const used = usedSourceIds();
-  const list = h('div');
-  const toolbar = h('div', { class: 'row wrap' });
+  const list = h('div', { class: 'inbox-groups' });
+  const toolbar = h('div', { class: 'inbox-bar' });
+  const tipHost = h('div');
+
+  const heroSub = h('p', { class: 'hero-sub' }, '');
+  const onAdded = async (added) => {
+    if (added.length) {
+      items = await M.inboxItems();
+      render();
+    }
+  };
+
+  appState.setHero(
+    h('div', { class: 'hero-row' },
+      h('div', {},
+        h('h2', { class: 'hero-title' }, 'Inbox'),
+        heroSub,
+      ),
+      importButtons(onAdded, { compact: true }),
+    ),
+  );
+
+  function renderTip() {
+    if (localStorage.getItem('hideInboxTip') === '1') {
+      tipHost.replaceChildren();
+      return;
+    }
+    const isTouch = matchMedia('(pointer: coarse)').matches;
+    fill(tipHost,
+      h('div', { class: 'card tip-card' },
+        h('span', { class: 'status-dot sage' }),
+        h('p', { class: 'small muted' },
+          h('strong', { style: { color: 'var(--ink)' } }, 'Quick tip: '),
+          isTouch
+            ? 'In Google Photos, select clips and tap Share → Video Diary to land them here automatically.'
+            : 'Drag & drop photos or videos right onto this screen to sort them by the day they were taken.',
+        ),
+        h('button', {
+          class: 'icon-ghost',
+          'aria-label': 'Dismiss tip',
+          onclick: () => { localStorage.setItem('hideInboxTip', '1'); renderTip(); },
+        }, icon('close', 15)),
+      ),
+    );
+  }
 
   function render() {
-    fill(toolbar, 
-      h('button', { class: 'btn', onclick: () => { selecting = !selecting; selected.clear(); render(); } },
-        selecting ? 'Done' : 'Select'),
-      selecting && h('button', {
-        class: 'btn', onclick: () => { items.filter((i) => used.has(i.id)).forEach((i) => selected.add(i.id)); render(); },
-      }, 'Select used'),
-      selecting && selected.size && h('button', {
-        class: 'btn danger',
-        onclick: async () => {
-          if (!(await confirmDialog(`Remove ${selected.size} item(s) from this device's inbox? Days that already use them keep their clip or photo.`, 'Remove'))) return;
-          for (const id of selected) await M.removeInbox(id);
-          items = items.filter((i) => !selected.has(i.id));
-          selected.clear();
-          await appState.refreshInboxCount();
-          render();
-        },
-      }, `Remove ${selected.size}`),
+    const used = usedSourceIds();
+    const waitingItems = items.filter((i) => !used.has(i.id));
+    const usedItems = items.filter((i) => used.has(i.id));
+    heroSub.textContent = `${waitingItems.length} waiting · ${usedItems.length} already used`;
+
+    // If waiting is empty on initial view but used exists, gently fall back to all when switching
+    const shown = filter === 'waiting' ? waitingItems : filter === 'used' ? usedItems : items;
+
+    fill(toolbar,
+      h('div', { class: 'seg-tabs', role: 'tablist' },
+        [
+          ['waiting', `Waiting (${waitingItems.length})`],
+          ['all', `All (${items.length})`],
+          ['used', `Used (${usedItems.length})`],
+        ].map(([id, lbl]) => h('button', {
+          role: 'tab',
+          'aria-selected': String(filter === id),
+          class: `seg-tab${filter === id ? ' active' : ''}`,
+          onclick: () => { filter = id; selected.clear(); render(); },
+        }, lbl)),
+      ),
+      h('div', { class: 'row wrap' },
+        usedItems.length > 0 && !selecting && h('button', {
+          class: 'btn small',
+          onclick: async () => {
+            if (!(await confirmDialog(
+              `Remove ${usedItems.length} used original${usedItems.length === 1 ? '' : 's'} from this device? Days that already use them keep their saved clip or photo.`,
+              'Remove used',
+              { title: 'Clean up inbox' },
+            ))) return;
+            for (const it of usedItems) await M.removeInbox(it.id);
+            items = items.filter((i) => !used.has(i.id));
+            await appState.refreshInboxCount();
+            toast(`Cleared ${usedItems.length} used item${usedItems.length === 1 ? '' : 's'}`);
+            render();
+          },
+        }, icon('trash', 14), h('span', {}, `Clear ${usedItems.length} used`)),
+        items.length > 0 && h('button', {
+          class: `btn small${selecting ? ' primary' : ''}`,
+          onclick: () => { selecting = !selecting; selected.clear(); render(); },
+        }, selecting ? 'Done' : 'Select'),
+        selecting && selected.size > 0 && h('button', {
+          class: 'btn small danger-solid',
+          onclick: async () => {
+            if (!(await confirmDialog(
+              `Remove ${selected.size} item${selected.size === 1 ? '' : 's'} from this device's inbox? Days that already use them keep their saved clip or photo.`,
+              'Remove',
+              { danger: true },
+            ))) return;
+            for (const id of selected) await M.removeInbox(id);
+            items = items.filter((i) => !selected.has(i.id));
+            selected.clear();
+            await appState.refreshInboxCount();
+            render();
+          },
+        }, `Remove ${selected.size}`),
+      ),
     );
+
     const groups = new Map();
-    for (const it of items) {
+    for (const it of shown) {
       if (!groups.has(it.dayKey)) groups.set(it.dayKey, []);
       groups.get(it.dayKey).push(it);
     }
-    fill(list, 
-      ...(items.length ? [] : [h('p', { class: 'muted center pad' }, 'Your inbox is empty.')]),
-      ...[...groups].map(([key, its]) => h('section', { class: 'group' },
-        h('div', { class: 'group-head' },
-          h('h3', {}, dayLabel(key)),
-          !selecting && h('a', { class: 'link', href: `#/day/${key}` }, P.getDay(key) ? 'Day filled ✓' : 'Use for this day →')),
-        h('div', { class: 'tiles' }, its.map((it) => thumbTile(it, {
-          selected: selected.has(it.id),
-          used: used.has(it.id),
-          onclick: () => {
-            if (selecting) {
-              selected.has(it.id) ? selected.delete(it.id) : selected.add(it.id);
-              render();
-            } else location.hash = `#/day/${it.dayKey}?pick=${it.id}`;
-          },
-        }))))),
+
+    if (!shown.length) {
+      fill(list,
+        h('div', { class: 'card empty-card' },
+          h('div', { class: 'empty-ico' }, icon('inbox', 24)),
+          h('h3', {}, items.length ? 'All caught up' : 'Your inbox is empty'),
+          h('p', { class: 'muted small' }, items.length
+            ? 'Every clip in your inbox has already been used. Switch to "All" or "Used" to review them.'
+            : 'Add photos or videos from your device, or share directly from Google Photos.'),
+          !items.length && importButtons(onAdded),
+        ),
+      );
+      return;
+    }
+
+    fill(list,
+      ...[...groups].map(([key, its]) => {
+        const dayFilled = !!P.getDay(key);
+        return h('section', { class: 'card group-card' },
+          h('div', { class: 'group-head' },
+            h('div', { class: 'row' },
+              h('span', { class: `status-dot ${dayFilled ? 'sage' : 'apricot'}` }),
+              h('h3', {}, dayLabel(key)),
+            ),
+            !selecting && h('a', {
+              class: `pill-cta ${dayFilled ? 'sage' : 'apricot'}`,
+              href: `#/day/${key}`,
+            }, dayFilled ? 'Filled ✓' : 'Pick second ›'),
+          ),
+          h('div', { class: 'tiles' }, its.map((it) => thumbTile(it, {
+            selected: selected.has(it.id),
+            used: used.has(it.id),
+            onclick: () => {
+              if (selecting) {
+                selected.has(it.id) ? selected.delete(it.id) : selected.add(it.id);
+                render();
+              } else {
+                location.hash = `#/day/${it.dayKey}?pick=${it.id}`;
+              }
+            },
+          }))),
+        );
+      }),
     );
   }
+
+  renderTip();
   render();
 
-  return h('div', { class: 'pad' },
-    h('h2', {}, 'Inbox'),
-    h('p', { class: 'muted' },
-      'Quickest way: in the Google Photos app, select one or more photos or videos, tap ',
-      h('strong', {}, 'Share'), ', then ', h('strong', {}, 'Video Diary'),
-      '. They land here, sorted by the day they were taken.'),
-    importButtons(async (added) => {
-      if (added.length) {
-        items = await M.inboxItems();
-        render();
-      }
-    }),
-    toolbar,
-    list,
-  );
+  const el = h('div', { class: 'inbox-view' }, tipHost, toolbar, list);
+
+  // Desktop drag-and-drop file import
+  let dragDepth = 0;
+  el.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepth++;
+    el.classList.add('drop-active');
+  });
+  el.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+  });
+  el.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) el.classList.remove('drop-active');
+  });
+  el.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    el.classList.remove('drop-active');
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length) onAdded(await importWithProgress(files));
+  });
+
+  return el;
 }

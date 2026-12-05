@@ -28,6 +28,7 @@ export function defaultProject() {
     version: 1,
     settings: {
       updatedAt: now,
+      title: 'Video Diary',
       startDate: null,
       length: 365,
       fps: 30,
@@ -48,6 +49,7 @@ export function defaultProject() {
       align: 'center',
       color: '#ffffff',
       shadow: true,
+      backdrop: false,
       uppercase: false,
       letterSpacing: 0, // fraction of font size
       lineHeight: 1.15,

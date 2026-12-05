@@ -4,18 +4,34 @@ import * as P from '../project.js';
 import * as M from '../media.js';
 import * as S from '../sync.js';
 import * as G from '../google.js';
-import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog } from '../ui.js';
-import { addDays, diffDays, todayKey } from '../dates.js';
+import { appState } from '../state.js';
+import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog, toggleSwitch } from '../ui.js';
+import { icon } from '../icons.js';
+import { addDays, diffDays, fromKey, monthName, todayKey } from '../dates.js';
 import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, ensureFont, kenBurnsZoom, photoAt } from '../compose.js';
 import { createScrubber } from '../scrubber.js';
 import { suggestSecond } from '../suggest.js';
-import { thumbTile, importButtons, dayLabel, usedSourceIds } from './inbox.js';
+import { thumbTile, importWithProgress, dayLabel, usedSourceIds } from './inbox.js';
 
 const PW = 540, PH = 960; // preview canvas size (half of 1080x1920)
 const MAX_PHOTOS = 4;
 
+function shortDay(key) {
+  const d = fromKey(key);
+  return `${d.getDate()} ${monthName(d.getMonth(), true)}`;
+}
+
+async function bitmapToThumbUrl(bmp) {
+  const c = new OffscreenCanvas(90, 144);
+  drawSource(c.getContext('2d'), bmp, bmp.width, bmp.height, 90, 144, DEFAULT_VIEW);
+  const blob = await M.canvasToBlob(c, 0.72);
+  return objectUrl(blob);
+}
+
 export async function dayView(key, params) {
   if (key === 'today' || !/^\d{4}-\d\d-\d\d$/.test(key || '')) key = todayKey();
+  appState.lastEditedDay = key;
+
   const project = P.get();
   const { startDate, length } = project.settings;
   const dayNum = diffDays(startDate, key) + 1;
@@ -26,26 +42,80 @@ export async function dayView(key, params) {
   // ---------- editor state ----------
   const st = {
     mode: 'none', // 'video' | 'photos' | 'none'
-    // video
     videoBlob: null, sourceId: null, isCut: false, start: 0, duration: 0,
+    suggestedStart: null, userMoved: false,
     view: { ...DEFAULT_VIEW }, audio: true,
-    // photos: [{ sourceId, mediaId, bitmap, view, motion }]
+    // photos: [{ sourceId, mediaId, bitmap, thumbUrl, view, motion }]
     photos: [], active: 0,
     playing: false, playStart: 0,
+    draggingCanvas: false,
+    showFine: false,
     dirty: false,
   };
 
+  // ---------- sage hero band ----------
+  const prev = addDays(key, -1), next = addDays(key, 1);
+  const unsavedBadge = h('span', { class: 'hero-unsaved', hidden: true }, 'Unsaved');
+  const setDirty = (v) => {
+    st.dirty = !!v;
+    unsavedBadge.hidden = !st.dirty;
+  };
+
+  appState.setHero(
+    h('div', { class: 'hero-row' },
+      h('div', { class: 'hero-day-meta' },
+        h('h2', { class: 'hero-title' }, dayLabel(key)),
+        h('p', { class: 'hero-sub row' },
+          h('span', {}, inRange ? `Day ${dayNum} of ${length}` : 'Outside diary dates'),
+          unsavedBadge,
+        ),
+      ),
+      h('div', { class: 'row' },
+        h('a', { class: 'hero-ico-btn', href: `#/day/${prev}`, title: 'Previous day', 'aria-label': 'Previous day' }, icon('chevLeft', 18)),
+        h('a', { class: 'hero-ico-btn', href: `#/day/${next}`, title: 'Next day', 'aria-label': 'Next day' }, icon('chevRight', 18)),
+      ),
+    ),
+  );
+
+  // ---------- DOM elements ----------
   const canvas = h('canvas', { width: PW, height: PH, class: 'preview-canvas' });
   const ctx = canvas.getContext('2d');
+  const playOverlay = h('div', { class: 'preview-play-overlay', 'aria-hidden': 'true' },
+    h('span', { class: 'preview-play-circle' }, icon('play', 20)),
+  );
+  const loopFill = h('div', { class: 'preview-loop-fill' });
+  const previewFrame = h('div', { class: 'preview-frame' },
+    canvas,
+    playOverlay,
+    h('div', { class: 'preview-loop-bar' }, loopFill),
+  );
+  const previewHint = h('p', { class: 'muted small center' }, 'Tap preview to play · Drag to frame');
+  const previewWrap = h('div', { class: 'preview-wrap' }, previewFrame, previewHint);
+
   const video = h('video', { playsInline: true, muted: true, preload: 'auto', class: 'hidden-video' });
   video.setAttribute('playsinline', '');
   const controls = h('div', { class: 'controls' });
-  const candidates = h('div');
-  const editorWrap = h('section', { class: 'editor' }, h('div', { class: 'preview-wrap' }, canvas), controls);
+  const emptyPrompt = h('div');
+  const editorWrap = h('section', { class: 'editor' }, previewWrap, controls);
+  const candidates = h('section', { class: 'cand-section' });
+
+  // Hidden file input for quick "+ Add" from empty state or candidates
+  const fileInput = h('input', {
+    type: 'file', accept: 'video/*,image/*', multiple: true, hidden: true,
+    onchange: async () => {
+      const files = [...fileInput.files];
+      fileInput.value = '';
+      if (files.length) {
+        const added = await importWithProgress(files);
+        await renderCandidates();
+        if (st.mode === 'none' && added.length === 1) await pickInboxItem(added[0]);
+      }
+    },
+  });
 
   // ---------- drawing ----------
   function srcDims() {
-    if (st.mode === 'video') return [video.videoWidth, video.videoHeight];
+    if (st.mode === 'video') return [video.videoWidth || 1, video.videoHeight || 1];
     const p = st.photos[st.active];
     return p ? [p.bitmap.width, p.bitmap.height] : [1, 1];
   }
@@ -57,19 +127,21 @@ export async function dayView(key, params) {
     const c = clampView(w, hh, PW, PH, v);
     if (st.mode === 'video') st.view = c;
     else if (st.photos[st.active]) st.photos[st.active].view = c;
-    st.dirty = true;
+    setDirty(true);
     syncZoomSlider();
   }
 
   let raf = 0;
   function frame(now) {
     raf = requestAnimationFrame(frame);
+    if (st.mode === 'none') return;
     drawEmpty(ctx, PW, PH);
+    let loopProg = 0;
     if (st.mode === 'video') {
       const ready = video.readyState >= 2;
       if (ready && st.playing && video.currentTime >= st.start + 1) video.currentTime = st.start;
+      if (ready && st.playing) loopProg = Math.max(0, Math.min(1, video.currentTime - st.start));
       scrubber?.setPlayhead(st.playing ? video.currentTime : null);
-      // While the real video is still seeking, show the cached low-res still.
       const quick = (seeking || scrubber?.dragging) && scrubber?.frameAt(st.start);
       if (quick && (!ready || Math.abs(video.currentTime - st.start) > 0.04)) {
         drawSource(ctx, quick, quick.width, quick.height, PW, PH, st.view);
@@ -79,6 +151,7 @@ export async function dayView(key, params) {
     } else if (st.mode === 'photos' && st.photos.length) {
       if (st.playing) {
         const t = ((now - st.playStart) / 1000) % 1;
+        loopProg = t;
         const { index, progress } = photoAt(st.photos, t);
         const p = st.photos[index];
         const z = kenBurnsZoom(p.view, p.motion, project.settings.kenBurns, progress);
@@ -87,33 +160,48 @@ export async function dayView(key, params) {
         const p = st.photos[st.active];
         drawSource(ctx, p.bitmap, p.bitmap.width, p.bitmap.height, PW, PH, p.view);
       }
-    } else {
-      ctx.fillStyle = '#222';
-      ctx.fillRect(0, 0, PW, PH);
-      ctx.fillStyle = '#888';
-      ctx.font = '28px system-ui';
-      ctx.textAlign = 'center';
-      ctx.fillText('Choose a video or photos below', PW / 2, PH / 2);
     }
+
+    // Subtle rule-of-thirds guides while panning/pinching
+    if (st.draggingCanvas) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+      ctx.lineWidth = 1.5;
+      for (const f of [1 / 3, 2 / 3]) {
+        ctx.beginPath(); ctx.moveTo(PW * f, 0); ctx.lineTo(PW * f, PH); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, PH * f); ctx.lineTo(PW, PH * f); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     drawOverlay(ctx, project.overlay, key, startDate, PW, PH);
+    loopFill.style.width = st.playing ? `${loopProg * 100}%` : '0%';
   }
   raf = requestAnimationFrame(frame);
 
-  // ---------- pan & pinch on the preview ----------
+  // ---------- tap-to-play + pan & pinch on the preview ----------
   const pointers = new Map();
   let pinch = null;
+  let tapOrigin = null;
+  let didMove = false;
+
   canvas.addEventListener('pointerdown', (e) => {
     if (st.mode === 'none') return;
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 2) {
+    if (pointers.size === 1) {
+      tapOrigin = { x: e.clientX, y: e.clientY };
+      didMove = false;
+    } else if (pointers.size === 2) {
+      didMove = true;
+      st.draggingCanvas = true;
       const [a, b] = [...pointers.values()];
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), zoom: currentView().zoom };
     }
   });
   canvas.addEventListener('pointermove', (e) => {
-    const prev = pointers.get(e.pointerId);
-    if (!prev) return;
+    const prevPt = pointers.get(e.pointerId);
+    if (!prevPt) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const v = currentView();
     if (!v) return;
@@ -122,15 +210,28 @@ export async function dayView(key, params) {
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       setView({ ...v, zoom: Math.min(4, Math.max(1, pinch.zoom * (d / pinch.d))) });
     } else if (pointers.size === 1) {
+      if (!didMove && tapOrigin && Math.hypot(e.clientX - tapOrigin.x, e.clientY - tapOrigin.y) > 6) {
+        didMove = true;
+        st.draggingCanvas = true;
+      }
+      if (!didMove) return;
       const [w, hh] = srcDims();
       const r = viewRect(w, hh, PW, PH, v);
       const k = PW / canvas.getBoundingClientRect().width / r.scale;
-      setView({ ...v, cx: (r.cx - (e.clientX - prev.x) * k) / w, cy: (r.cy - (e.clientY - prev.y) * k) / hh });
+      setView({ ...v, cx: (r.cx - (e.clientX - prevPt.x) * k) / w, cy: (r.cy - (e.clientY - prevPt.y) * k) / hh });
     }
   });
-  const up = (e) => { pointers.delete(e.pointerId); if (pointers.size < 2) pinch = null; };
-  canvas.addEventListener('pointerup', up);
-  canvas.addEventListener('pointercancel', up);
+  const onPointerEnd = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (pointers.size === 0) {
+      st.draggingCanvas = false;
+      if (tapOrigin && !didMove) togglePlay();
+      tapOrigin = null;
+    }
+  };
+  canvas.addEventListener('pointerup', onPointerEnd);
+  canvas.addEventListener('pointercancel', onPointerEnd);
   canvas.addEventListener('wheel', (e) => {
     const v = currentView();
     if (!v) return;
@@ -138,16 +239,20 @@ export async function dayView(key, params) {
     setView({ ...v, zoom: Math.min(4, Math.max(1, v.zoom * (e.deltaY < 0 ? 1.05 : 0.95))) });
   }, { passive: false });
 
+  const zoomVal = h('strong', {}, '1.00×');
   const zoomSlider = h('input', {
     type: 'range', min: 1, max: 4, step: 0.01, value: 1, class: 'slider',
     oninput: () => { const v = currentView(); if (v) setView({ ...v, zoom: Number(zoomSlider.value) }); },
   });
   function syncZoomSlider() {
     const v = currentView();
-    if (v) zoomSlider.value = v.zoom;
+    if (v) {
+      zoomSlider.value = v.zoom;
+      zoomVal.textContent = `${v.zoom.toFixed(2)}×`;
+    }
   }
 
-  // ---------- seeking (one seek at a time, always to the latest position) ----------
+  // ---------- seeking ----------
   let scrubber = null;
   let seeking = false;
   let pendingSeek = null;
@@ -163,10 +268,51 @@ export async function dayView(key, params) {
   }
   video.addEventListener('seeked', nextSeek);
 
-  const startLabel = h('span', {});
-  const hint = h('p', { class: 'muted small' }, 'Drag the box to choose your second.');
+  const startLabel = h('span', { class: 'scrub-readout' });
+  const suggestBtn = h('button', {
+    class: 'chip-sage',
+    hidden: true,
+    onclick: () => {
+      if (st.suggestedStart == null) return;
+      seekTo(st.suggestedStart);
+      startPlay();
+      toast('Jumped to ✨ suggested second');
+    },
+  }, icon('sparkle', 13), h('span', {}, 'Best second'));
+  const hint = h('p', { class: 'muted small' }, 'Drag the sage window to choose your second.');
+
   function updateStartLabel() {
-    startLabel.textContent = `Start at ${st.start.toFixed(2)}s of ${st.duration.toFixed(1)}s`;
+    const end = Math.min(st.duration, st.start + 1);
+    startLabel.replaceChildren(
+      h('strong', {}, `${st.start.toFixed(2)}s – ${end.toFixed(2)}s`),
+      h('span', { class: 'muted small' }, ` / ${st.duration.toFixed(1)}s`),
+    );
+  }
+
+  // ---------- playback ----------
+  function syncPlayVisual() {
+    playOverlay.classList.toggle('hidden-play', st.playing);
+    previewHint.textContent = `Tap preview to ${st.playing ? 'pause' : 'play'} · Drag to frame`;
+  }
+  function stopPlay() {
+    st.playing = false;
+    video.pause();
+    syncPlayVisual();
+  }
+  function startPlay() {
+    if (st.mode === 'none') return;
+    st.playing = true;
+    st.playStart = performance.now();
+    if (st.mode === 'video') {
+      video.currentTime = st.start;
+      video.muted = !st.audio;
+      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+    }
+    syncPlayVisual();
+  }
+  function togglePlay() {
+    if (st.playing) stopPlay();
+    else startPlay();
   }
 
   // ---------- loading sources ----------
@@ -176,28 +322,48 @@ export async function dayView(key, params) {
     scrubber = null;
     st.mode = 'video';
     st.photos = [];
+    st.suggestedStart = null;
+    suggestBtn.hidden = true;
     Object.assign(st, { videoBlob: blob, sourceId, isCut, start, view: { ...view }, audio });
     video.src = objectUrl(blob);
     await new Promise((res, rej) => {
       video.onloadeddata = res;
-      video.onerror = () => rej(new Error('This video can\'t be played in the browser.'));
+      video.onerror = () => rej(new Error("This video can't be played in the browser."));
     });
     st.duration = video.duration;
     st.userMoved = false;
-    hint.textContent = 'Drag the box to choose your second.';
+    hint.textContent = 'Drag the sage window to choose your second.';
     video.currentTime = start;
     if (!isCut) {
       scrubber = createScrubber({
         blob, duration: st.duration, start,
-        onScrub: (t) => { st.userMoved = true; st.start = t; st.dirty = true; if (st.playing) stopPlay(), renderControls(); updateStartLabel(); requestSeek(t); },
-        onCommit: (t) => requestSeek(t),
+        onScrub: (t) => {
+          st.userMoved = true;
+          st.start = t;
+          setDirty(true);
+          if (st.playing) stopPlay();
+          updateStartLabel();
+          requestSeek(t);
+        },
+        onCommit: (t) => {
+          requestSeek(t);
+          // Auto-preview the chosen second on release so the user feels the motion.
+          startPlay();
+        },
         onFrames: async (frames) => {
-          if (!suggest || st.userMoved) return;
-          hint.textContent = 'Finding the best second…';
-          const t = await suggestSecond(blob, frames, st.duration).catch(() => null);
-          if (t == null || st.userMoved || st.videoBlob !== blob) return;
-          setStartSilently(t);
-          hint.textContent = '✨ Suggested second. Drag the box to change it.';
+          if (st.videoBlob !== blob) return;
+          if (suggest && !st.userMoved) hint.textContent = 'Finding the best second…';
+          const t = await suggestSecond(blob, frames, st.duration, 1, {
+            onAudioLevels: (levels) => scrubber?.setAudioLevels(levels),
+          }).catch(() => null);
+          if (t == null || st.videoBlob !== blob) return;
+          st.suggestedStart = t;
+          scrubber?.setSuggested(t);
+          suggestBtn.hidden = false;
+          if (suggest && !st.userMoved) {
+            setStartSilently(t);
+            hint.textContent = '✨ Suggested second picked. Drag to adjust.';
+          }
         },
       });
     }
@@ -214,9 +380,10 @@ export async function dayView(key, params) {
       video.removeAttribute('src');
     }
     if (st.photos.length >= MAX_PHOTOS) return toast(`Up to ${MAX_PHOTOS} photos per day.`);
-    st.photos.push({ bitmap, view: { ...DEFAULT_VIEW }, motion: 'in', ...extra });
+    const thumbUrl = await bitmapToThumbUrl(bitmap);
+    st.photos.push({ bitmap, thumbUrl, view: { ...DEFAULT_VIEW }, motion: 'in', ...extra });
     st.active = st.photos.length - 1;
-    st.dirty = true;
+    setDirty(true);
     renderControls();
   }
 
@@ -224,13 +391,14 @@ export async function dayView(key, params) {
     try {
       if (item.kind === 'video') {
         await loadVideo(item.blob, { sourceId: item.id, suggest: true });
-        st.dirty = true;
+        setDirty(true);
       } else {
         const idx = st.photos.findIndex((p) => p.sourceId === item.id);
         if (st.mode === 'photos' && idx >= 0) {
           st.photos.splice(idx, 1);
           st.active = Math.max(0, Math.min(st.active, st.photos.length - 1));
           if (!st.photos.length) st.mode = 'none';
+          setDirty(true);
           renderControls();
         } else {
           await addPhoto(await M.loadBitmap(item.blob), { sourceId: item.id });
@@ -240,23 +408,6 @@ export async function dayView(key, params) {
     } catch (err) {
       errorToast(err);
     }
-  }
-
-  // ---------- controls ----------
-  function stopPlay() {
-    st.playing = false;
-    video.pause();
-  }
-  function togglePlay() {
-    if (st.playing) return stopPlay(), renderControls();
-    st.playing = true;
-    st.playStart = performance.now();
-    if (st.mode === 'video') {
-      video.currentTime = st.start;
-      video.muted = !st.audio;
-      video.play().catch(() => { video.muted = true; video.play(); });
-    }
-    renderControls();
   }
 
   function setStartSilently(t) {
@@ -269,95 +420,220 @@ export async function dayView(key, params) {
   function seekTo(t) {
     st.userMoved = true;
     st.start = Math.max(0, Math.min(Math.max(0, st.duration - 1), t));
-    st.dirty = true;
-    if (st.playing) { stopPlay(); renderControls(); }
+    setDirty(true);
+    if (st.playing) stopPlay();
     scrubber?.setStart(st.start);
     updateStartLabel();
     requestSeek(st.start);
   }
 
+  // Track next waiting day so the primary Save button is explicit about where it jumps
+  let nextWaitingKey = null;
+  async function refreshNextWaiting() {
+    nextWaitingKey = await nextDayToFill(key);
+    if (nextWaitingKey === key) nextWaitingKey = null;
+  }
+
   function renderControls() {
-    const playBtn = h('button', { class: 'btn', onclick: togglePlay }, st.playing ? '❚❚ Stop' : '▶ Preview');
-    const zoomRow = h('label', { class: 'field' }, h('span', {}, 'Zoom (or pinch / drag the picture)'), zoomSlider);
+    const isEmpty = st.mode === 'none';
+    editorWrap.hidden = isEmpty;
+    if (isEmpty) {
+      fill(emptyPrompt,
+        h('section', { class: 'card empty-card' },
+          h('div', { class: 'empty-ico' }, icon('film', 22)),
+          h('h3', {}, 'Choose this day\'s second'),
+          h('p', { class: 'muted small' }, 'Tap a waiting clip below, or add photos & videos from your device.'),
+          h('div', { class: 'row center wrap' },
+            h('button', { class: 'btn primary', onclick: () => fileInput.click() }, icon('plus', 16), h('span', {}, 'Add media')),
+            h('button', { class: 'btn', onclick: () => openOtherDaysModal() }, 'Other days'),
+          ),
+          existing && h('div', { class: 'row center', style: { marginTop: '8px' } },
+            h('button', { class: 'btn danger small', onclick: clearCurrentDay }, 'Clear saved day'),
+          ),
+        ),
+      );
+      return;
+    }
+    emptyPrompt.replaceChildren();
+    syncPlayVisual();
     syncZoomSlider();
+
+    const zoomBlock = h('div', { class: 'zoom-block' },
+      h('div', { class: 'row between' },
+        h('span', { class: 'small muted' }, 'Zoom ', zoomVal),
+        h('button', {
+          class: 'link-btn',
+          onclick: () => {
+            setView({ ...DEFAULT_VIEW });
+            toast('Framing reset');
+          },
+        }, icon('reset', 13), h('span', {}, 'Reset')),
+      ),
+      zoomSlider,
+    );
+
     if (st.mode === 'video') {
       updateStartLabel();
-      const step = (d) => h('button', { class: 'btn small', disabled: st.isCut, onclick: () => seekTo(st.start + d) },
-        `${d > 0 ? '+' : '−'}${Math.abs(d) >= 1 ? Math.abs(d) + 's' : Math.abs(d) < 0.05 ? '1 frame' : Math.abs(d) + 's'}`);
-      fill(controls, 
-        st.isCut
-          ? h('p', { class: 'muted small' }, 'This is the saved 1-second clip. ',
-            st.sourceId ? h('button', { class: 'link', onclick: reopenOriginal }, 'Choose a different second') : 'The original video is no longer on this device, so you can change the framing and sound only.')
-          : h('div', { class: 'field' },
-            startLabel, scrubber?.el,
-            hint,
-            h('div', { class: 'row wrap' }, step(-1), step(-0.1), step(-1 / 30), step(1 / 30), step(0.1), step(1))),
-        h('div', { class: 'row wrap' }, playBtn,
-          h('label', { class: 'check' }, h('input', {
-            type: 'checkbox', checked: st.audio,
-            onchange: (e) => { st.audio = e.target.checked; video.muted = !st.audio; st.dirty = true; },
-          }), 'Keep sound')),
-        zoomRow,
-        saveRow(),
+      const stepBtn = (d, lbl) => h('button', {
+        class: 'btn small sand',
+        disabled: st.isCut,
+        onclick: () => seekTo(st.start + d),
+      }, lbl);
+
+      const scrubCard = st.isCut
+        ? h('div', { class: 'card row between wrap' },
+          h('div', {},
+            h('strong', { class: 'small' }, 'Saved 1-second clip'),
+            h('p', { class: 'muted small', style: { margin: '2px 0 0' } },
+              st.sourceId ? 'Adjust framing/sound, or re-trim from the original.' : 'Original not on this device — framing & sound editable.'),
+          ),
+          st.sourceId && h('button', { class: 'btn small', onclick: reopenOriginal }, icon('scissors', 14), h('span', {}, 'Re-trim original')),
+        )
+        : h('div', { class: 'card stack-sm' },
+          h('div', { class: 'row between' }, startLabel, suggestBtn),
+          scrubber?.el,
+          hint,
+          h('div', { class: 'row between' },
+            h('div', { class: 'row' }, stepBtn(-0.1, '−0.1s'), stepBtn(0.1, '+0.1s')),
+            h('button', {
+              class: 'link-btn muted',
+              onclick: () => { st.showFine = !st.showFine; renderControls(); },
+            }, icon('sliders', 13), h('span', {}, st.showFine ? 'Hide fine tune' : 'Fine tune')),
+          ),
+          st.showFine && h('div', { class: 'fine-row' },
+            stepBtn(-1, '−1s'),
+            stepBtn(-1 / 30, '−1 frame'),
+            stepBtn(1 / 30, '+1 frame'),
+            stepBtn(1, '+1s'),
+          ),
+        );
+
+      const audioSwitch = toggleSwitch({
+        checked: st.audio,
+        ariaLabel: 'Keep original sound',
+        onchange: (on) => {
+          st.audio = on;
+          video.muted = !st.audio;
+          setDirty(true);
+        },
+      });
+
+      const optionsCard = h('div', { class: 'card stack-sm' },
+        h('div', { class: 'row between' },
+          h('div', { class: 'row' },
+            h('span', { style: { color: 'var(--sage-deep)' } }, icon(st.audio ? 'volOn' : 'volOff', 16)),
+            h('span', { class: 'small', style: { fontWeight: '600' } }, 'Keep original sound'),
+          ),
+          audioSwitch,
+        ),
+        h('hr', { class: 'hairline' }),
+        zoomBlock,
       );
+
+      fill(controls, scrubCard, optionsCard, saveRow());
     } else if (st.mode === 'photos') {
       const p = st.photos[st.active];
-      fill(controls, 
-        h('div', { class: 'photo-strip' }, st.photos.map((ph, i) => h('button', {
-          class: `mini${i === st.active ? ' active' : ''}`,
-          onclick: () => { st.active = i; stopPlay(); renderControls(); },
-        }, `${i + 1}`)),
-        st.photos.length > 1 && h('button', { class: 'btn small', onclick: () => {
-          const [x] = st.photos.splice(st.active, 1);
-          st.active = Math.max(0, st.active - 1);
-          st.photos.splice(st.active, 0, x);
-          st.dirty = true;
-          renderControls();
-        } }, '◀ Move'),
-        h('button', { class: 'btn small danger', onclick: () => {
-          st.photos.splice(st.active, 1);
-          st.active = Math.max(0, st.active - 1);
-          if (!st.photos.length) st.mode = 'none';
-          st.dirty = true;
-          renderControls();
-          renderCandidates();
-        } }, 'Remove')),
-        h('p', { class: 'muted small' }, st.photos.length > 1
-          ? `${st.photos.length} photos share the second (${(1 / st.photos.length).toFixed(2)}s each).`
-          : 'Add up to 4 photos for this second.'),
-        h('div', { class: 'row wrap' }, playBtn,
-          h('label', { class: 'field inline' }, h('span', {}, 'Motion'),
-            h('select', {
-              class: 'input', value: p.motion,
-              onchange: (e) => { p.motion = e.target.value; st.dirty = true; },
+      const photoCard = h('div', { class: 'card stack-sm' },
+        h('div', { class: 'row between' },
+          h('strong', { class: 'small' }, `${st.photos.length} photo${st.photos.length === 1 ? '' : 's'} · ${(1 / st.photos.length).toFixed(2)}s each`),
+          h('span', { class: 'muted small' }, `Up to ${MAX_PHOTOS}`),
+        ),
+        h('div', { class: 'photo-thumbs' },
+          st.photos.map((ph, i) => h('div', { class: 'pthumb-wrap' },
+            h('button', {
+              class: `pthumb${i === st.active ? ' active' : ''}`,
+              onclick: () => { st.active = i; stopPlay(); renderControls(); },
+              title: `Photo ${i + 1}`,
             },
-            h('option', { value: 'in' }, 'Slow zoom in'),
-            h('option', { value: 'out' }, 'Slow zoom out'),
-            h('option', { value: 'none' }, 'Still')))),
-        zoomRow,
-        saveRow(),
+            ph.thumbUrl ? h('img', { src: ph.thumbUrl, alt: '' }) : h('span', {}, String(i + 1)),
+            h('span', { class: 'pthumb-num' }, String(i + 1))),
+            h('button', {
+              class: 'pthumb-del',
+              'aria-label': `Remove photo ${i + 1}`,
+              onclick: () => {
+                st.photos.splice(i, 1);
+                st.active = Math.max(0, Math.min(st.active, st.photos.length - 1));
+                if (!st.photos.length) st.mode = 'none';
+                setDirty(true);
+                renderControls();
+                renderCandidates();
+              },
+            }, icon('close', 11)),
+          )),
+          st.photos.length < MAX_PHOTOS && h('button', {
+            class: 'pthumb-add',
+            onclick: () => candidates.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
+          }, icon('plus', 16), h('span', {}, 'Add')),
+        ),
+        h('div', { class: 'row between wrap', style: { paddingTop: '6px', borderTop: '1px solid var(--border)' } },
+          h('div', { class: 'row' },
+            h('button', {
+              class: 'btn small sand',
+              disabled: st.active === 0,
+              onclick: () => {
+                const i = st.active;
+                [st.photos[i - 1], st.photos[i]] = [st.photos[i], st.photos[i - 1]];
+                st.active = i - 1;
+                setDirty(true);
+                renderControls();
+              },
+            }, '◀ Left'),
+            h('button', {
+              class: 'btn small sand',
+              disabled: st.active >= st.photos.length - 1,
+              onclick: () => {
+                const i = st.active;
+                [st.photos[i + 1], st.photos[i]] = [st.photos[i], st.photos[i + 1]];
+                st.active = i + 1;
+                setDirty(true);
+                renderControls();
+              },
+            }, 'Right ▶'),
+          ),
+          h('select', {
+            class: 'select-compact',
+            value: p.motion,
+            'aria-label': 'Photo zoom motion',
+            onchange: (e) => { p.motion = e.target.value; setDirty(true); },
+          },
+          h('option', { value: 'in' }, 'Slow zoom in'),
+          h('option', { value: 'out' }, 'Slow zoom out'),
+          h('option', { value: 'none' }, 'Still')),
+        ),
       );
-    } else {
-      fill(controls, existing ? saveRow() : h('p', { class: 'muted' }, 'Pick something for this day below.'));
+
+      const optionsCard = h('div', { class: 'card stack-sm' }, zoomBlock);
+      fill(controls, photoCard, optionsCard, saveRow());
     }
   }
 
+  async function clearCurrentDay() {
+    if (!(await confirmDialog('Clear this day from your diary? Original media in the inbox is kept.', 'Clear day', { danger: true, title: 'Clear day' }))) return;
+    await P.clearDay(key);
+    setDirty(false);
+    toast('Day cleared');
+    location.hash = '#/';
+  }
+
   function saveRow() {
-    return h('div', { class: 'row wrap save-row' },
-      st.mode !== 'none' && h('button', { class: 'btn primary', onclick: () => save({ next: true }) }, 'Save & next day ›'),
-      st.mode !== 'none' && h('button', { class: 'btn', onclick: () => save() }, 'Save'),
-      existing && h('button', { class: 'btn danger', onclick: async () => {
-        if (!(await confirmDialog('Clear this day?', 'Clear'))) return;
-        await P.clearDay(key);
-        toast('Day cleared');
-        location.hash = '#/';
-      } }, 'Clear day'),
+    const nextLbl = nextWaitingKey
+      ? `Save & next (${shortDay(nextWaitingKey)})`
+      : 'Save & finish';
+    return h('div', { class: 'save-row' },
+      h('div', { class: 'row' },
+        h('button', {
+          class: 'btn primary flex-1',
+          onclick: () => save({ next: true }),
+        }, h('span', {}, nextLbl), nextWaitingKey ? icon('chevRight', 16) : null),
+        h('button', { class: 'btn sand', onclick: () => save() }, 'Save'),
+      ),
+      existing && h('button', { class: 'link-btn danger-text', onclick: clearCurrentDay }, icon('trash', 13), h('span', {}, 'Clear this day')),
     );
   }
 
   async function reopenOriginal() {
     const item = await M.getInbox(st.sourceId);
-    if (!item) return toast('The original isn\'t in the inbox any more.');
+    if (!item) return toast("The original isn't in the inbox any more.");
     await loadVideo(item.blob, { sourceId: item.id, start: existing.clip.start || 0, view: st.view, audio: st.audio });
   }
 
@@ -404,29 +680,101 @@ export async function dayView(key, params) {
         }
         const p0 = st.photos[0];
         entry = { kind: 'photos', photos, thumb: await thumbFrom(p0.bitmap, p0.bitmap.width, p0.bitmap.height, p0.view) };
-      } else return;
+      } else return false;
+
       const oldIds = mediaIdsOf(existing);
       await P.setDay(key, entry);
       await removeUnused(oldIds);
-      st.dirty = false;
-      toast('Saved ✓');
+      setDirty(false);
       prog.close();
+
       if (next) {
         const target = await nextDayToFill(key);
-        if (target) reload(`#/day/${target}`);
-        else {
-          toast('All caught up: no more days with clips waiting.');
+        if (target) {
+          toast(`Saved ✓ · Next: ${shortDay(target)}`);
+          reload(`#/day/${target}`);
+        } else {
+          toast('Saved ✓ · All caught up!');
           reload('#/');
         }
-      } else reload(`#/day/${key}`);
+      } else {
+        toast('Saved ✓');
+        reload(`#/day/${key}`);
+      }
+      return true;
     } catch (err) {
       prog.close();
       errorToast(err);
+      return false;
     }
   }
 
-  // ---------- candidates (what you can pick from) ----------
-  let showAll = params.get('all') === '1';
+  // ---------- other days bottom sheet modal ----------
+  async function openOtherDaysModal() {
+    const items = await M.inboxItems();
+    const used = usedSourceIds();
+    const others = items.filter((i) => i.dayKey !== key);
+    let hideUsed = true;
+
+    const listHost = h('div', { class: 'sheet-modal-list' });
+    const close = () => {
+      window.removeEventListener('keydown', onKey);
+      modal.remove();
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', onKey);
+
+    function renderList() {
+      const shown = hideUsed ? others.filter((i) => !used.has(i.id)) : others;
+      if (!shown.length) {
+        fill(listHost, h('p', { class: 'muted small center', style: { padding: '24px 0' } },
+          others.length ? 'All items from other days are already used. Uncheck "Hide used" to browse them.' : 'No media from other days in your inbox yet.'));
+        return;
+      }
+      const groups = new Map();
+      for (const it of shown) {
+        if (!groups.has(it.dayKey)) groups.set(it.dayKey, []);
+        groups.get(it.dayKey).push(it);
+      }
+      fill(listHost, ...[...groups].map(([k, its]) => h('section', { class: 'group' },
+        h('h4', {}, dayLabel(k)),
+        h('div', { class: 'tiles' }, its.map((it) => thumbTile(it, {
+          used: used.has(it.id),
+          onclick: async () => {
+            close();
+            await pickInboxItem(it);
+          },
+        }))),
+      )));
+    }
+
+    const hideChk = h('input', {
+      type: 'checkbox', checked: hideUsed,
+      onchange: (e) => { hideUsed = e.target.checked; renderList(); },
+    });
+
+    const modal = h('div', {
+      class: 'sheet-modal-backdrop',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': 'Pick from another day',
+      onclick: (e) => { if (e.target === modal) close(); },
+    },
+    h('div', { class: 'sheet-modal' },
+      h('div', { class: 'sheet-handle' }),
+      h('div', { class: 'row between' },
+        h('h3', {}, `Other days (${others.length})`),
+        h('button', { class: 'icon-ghost', 'aria-label': 'Close', onclick: close }, icon('close', 18)),
+      ),
+      h('label', { class: 'check small muted' }, hideChk, 'Hide items already used'),
+      listHost,
+    ));
+
+    renderList();
+    document.body.append(modal);
+  }
+
+  // ---------- candidates (same day + modal trigger) ----------
   async function renderCandidates() {
     const items = await M.inboxItems();
     const used = usedSourceIds();
@@ -434,22 +782,24 @@ export async function dayView(key, params) {
       (st.mode === 'photos' && st.photos.some((p) => p.sourceId === it.id));
     const sameDay = items.filter((i) => i.dayKey === key);
     const others = items.filter((i) => i.dayKey !== key);
-    const tiles = (list) => h('div', { class: 'tiles' }, list.map((it) => thumbTile(it, {
-      selected: isSel(it), used: used.has(it.id), onclick: () => pickInboxItem(it),
-    })));
-    const groups = new Map();
-    for (const it of others) {
-      if (!groups.has(it.dayKey)) groups.set(it.dayKey, []);
-      groups.get(it.dayKey).push(it);
-    }
-    fill(candidates, 
-      h('h3', {}, 'From this day'),
-      sameDay.length ? tiles(sameDay) : h('p', { class: 'muted small' }, 'Nothing in your inbox from this day.'),
-      importButtons(() => renderCandidates()),
-      h('button', { class: 'btn', onclick: () => { showAll = !showAll; renderCandidates(); } },
-        showAll ? 'Hide other days' : `Pick from another day (${others.length})`),
-      showAll && [...groups].map(([k, its]) => h('section', { class: 'group' },
-        h('h4', {}, dayLabel(k)), tiles(its))),
+
+    fill(candidates,
+      h('div', { class: 'row between cand-head' },
+        h('h3', { class: 'section-kicker' }, `From ${shortDay(key)} (${sameDay.length})`),
+        h('button', { class: 'link-btn', onclick: openOtherDaysModal }, `Other days (${others.length}) ›`),
+      ),
+      h('div', { class: 'tiles' },
+        sameDay.map((it) => thumbTile(it, {
+          selected: isSel(it),
+          used: used.has(it.id),
+          onclick: () => pickInboxItem(it),
+        })),
+        h('button', {
+          class: 'tile tile-add',
+          onclick: () => fileInput.click(),
+          title: 'Add photos or videos',
+        }, icon('plus', 18), h('span', {}, 'Add')),
+      ),
     );
   }
 
@@ -463,45 +813,90 @@ export async function dayView(key, params) {
     try {
       st.mode = 'photos';
       for (const p of existing.photos) {
-        st.photos.push({ ...p, bitmap: await M.loadBitmap(await S.assetBlob(p.mediaId)) });
+        const bitmap = await M.loadBitmap(await S.assetBlob(p.mediaId));
+        const thumbUrl = await bitmapToThumbUrl(bitmap);
+        st.photos.push({ ...p, bitmap, thumbUrl });
       }
     } catch (err) { st.mode = 'none'; st.photos = []; errorToast(err); }
   }
+
   const pick = params.get('pick');
   if (pick) {
     const item = await M.getInbox(pick);
-    if (item) await pickInboxItem(item);
+    if (item) {
+      let ok = true;
+      if (existing) {
+        ok = await confirmDialog(
+          `${shortDay(key)} already has a saved moment. Replace it with the selected ${item.kind}?`,
+          'Use this instead',
+          { title: 'Day already filled' },
+        );
+      }
+      if (ok) await pickInboxItem(item);
+    }
   } else if (!existing) {
-    // Only one thing waiting for this day? Select it straight away.
     const used = usedSourceIds();
     const waiting = (await M.inboxItems()).filter((i) => i.dayKey === key && !used.has(i.id));
     const motionOnly = waiting.filter((i) => i.kind === 'video');
     const only = waiting.length === 1 ? waiting[0]
-      : waiting.length === 2 && motionOnly.length === 1 && motionOnly[0].live ? motionOnly[0] // photo + its Live video
+      : waiting.length === 2 && motionOnly.length === 1 && motionOnly[0].live ? motionOnly[0]
         : null;
     if (only) await pickInboxItem(only);
   }
-  renderControls();
-  renderCandidates();
 
-  const prev = addDays(key, -1), next = addDays(key, 1);
-  const el = h('div', { class: 'day pad' },
-    h('div', { class: 'day-head' },
-      h('a', { class: 'icon-btn', href: `#/day/${prev}`, title: 'Previous day' }, '‹'),
-      h('div', { class: 'center' },
-        h('h2', {}, dayLabel(key)),
-        h('p', { class: 'muted small' }, inRange ? `Day ${dayNum} of ${length}` : 'Outside the diary dates')),
-      h('a', { class: 'icon-btn', href: `#/day/${next}`, title: 'Next day' }, '›')),
+  await refreshNextWaiting();
+  renderControls();
+  await renderCandidates();
+
+  // ---------- unsaved changes guard (in-app navigation + tab close) ----------
+  appState.beforeRoute = async () => {
+    if (!st.dirty) return true;
+    const choice = await confirmDialog(
+      'You have unsaved edits on this day. Save them before leaving?',
+      'Save & leave',
+      { title: 'Unsaved changes', cancelLabel: 'Keep editing', altLabel: 'Discard' },
+    );
+    if (choice === 'alt') {
+      setDirty(false);
+      return true;
+    }
+    if (choice === true) {
+      return await save({ next: false });
+    }
+    return false;
+  };
+
+  const beforeUnload = (e) => { if (st.dirty) { e.preventDefault(); e.returnValue = ''; } };
+  window.addEventListener('beforeunload', beforeUnload);
+
+  const el = h('div', { class: 'day' },
+    fileInput,
+    emptyPrompt,
     editorWrap,
     video,
     candidates,
   );
 
-  const beforeUnload = (e) => { if (st.dirty) { e.preventDefault(); e.returnValue = ''; } };
-  window.addEventListener('beforeunload', beforeUnload);
+  // Desktop drag-and-drop import directly onto Day Editor
+  el.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); el.classList.add('drop-active'); }
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-active'));
+  el.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    el.classList.remove('drop-active');
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length) {
+      const added = await importWithProgress(files);
+      await renderCandidates();
+      if (added.length === 1) await pickInboxItem(added[0]);
+    }
+  });
+
   return {
     el,
     cleanup: () => {
+      appState.beforeRoute = null;
       scrubber?.dispose();
       cancelAnimationFrame(raf);
       video.pause();

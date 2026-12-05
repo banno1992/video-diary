@@ -2,24 +2,89 @@
 import * as P from '../project.js';
 import * as S from '../sync.js';
 import * as G from '../google.js';
+import { appState } from '../state.js';
 import { renderMp4, pickSaveFile } from '../render.js';
 import { buildAeScript, postScriptName } from '../ae.js';
-import { h, fill, toast, errorToast, progressDialog, fmtTime, fmtBytes, downloadBlob } from '../ui.js';
-import { rangeKeys, diffDays, addDays, todayKey } from '../dates.js';
+import { h, fill, toast, errorToast, progressDialog, fmtTime, fmtBytes, downloadBlob, objectUrl, toggleSwitch } from '../ui.js';
+import { icon } from '../icons.js';
+import { rangeKeys, diffDays, addDays, todayKey, fromKey, toKey } from '../dates.js';
+
+function slugify(title) {
+  return (title || 'video-diary').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'video-diary';
+}
+
+function clampDate(d, min, max) {
+  if (d < min) return min;
+  if (d > max) return max;
+  return d;
+}
 
 export async function exportView() {
   const project = P.get();
   const s = project.settings;
   const lastDay = addDays(s.startDate, s.length - 1);
-  const from = h('input', { type: 'date', class: 'input', value: s.startDate, min: s.startDate, max: lastDay, onchange: refresh });
-  const to = h('input', { type: 'date', class: 'input', value: lastDay < todayKey() ? lastDay : todayKey(), min: s.startDate, max: lastDay, onchange: refresh });
-  const info = h('p', { class: 'muted' });
-  const result = h('div');
+  const today = todayKey();
+  const defaultTo = lastDay < today ? lastDay : (today < s.startDate ? lastDay : today);
+
+  const from = h('input', {
+    type: 'date', class: 'date-inline', value: s.startDate, min: s.startDate, max: lastDay,
+    onchange: () => { activePreset = 'custom'; renderPresets(); refresh(); },
+  });
+  const to = h('input', {
+    type: 'date', class: 'date-inline', value: defaultTo, min: s.startDate, max: lastDay,
+    onchange: () => { activePreset = 'custom'; renderPresets(); refresh(); },
+  });
+
+  const heroSub = h('p', { class: 'hero-sub' }, '');
+  appState.setHero(
+    h('div', {},
+      h('h2', { class: 'hero-title' }, 'Export film'),
+      heroSub,
+    ),
+  );
+
+  // Quick date range presets
+  const td = fromKey(defaultTo);
+  const thisMonthStart = clampDate(toKey(new Date(td.getFullYear(), td.getMonth(), 1, 12)), s.startDate, lastDay);
+  const lastMonthStart = clampDate(toKey(new Date(td.getFullYear(), td.getMonth() - 1, 1, 12)), s.startDate, lastDay);
+  const lastMonthEnd = clampDate(toKey(new Date(td.getFullYear(), td.getMonth(), 0, 12)), s.startDate, lastDay);
+  const weekStart = clampDate(addDays(defaultTo, -6), s.startDate, lastDay);
+
+  const presets = [
+    { id: 'week', label: 'Last 7 days', a: weekStart, b: defaultTo },
+    { id: 'month', label: 'This month', a: thisMonthStart, b: defaultTo },
+    { id: 'lastMonth', label: 'Last month', a: lastMonthStart, b: lastMonthEnd },
+    { id: 'all', label: 'Whole diary', a: s.startDate, b: defaultTo },
+  ];
+  let activePreset = 'all';
+  let aeOpen = false;
+
+  const presetHost = h('div', { class: 'chips' });
+  const rangeSummaryBadge = h('span', { class: 'pill-badge sage' }, '');
+  const durationBadge = h('span', { class: 'muted small' }, '');
+  const syncWarning = h('p', { class: 'warn-note small', hidden: true });
+  const renderBtnLabel = h('span', {}, 'Render MP4');
+  const result = h('div', { class: 'export-result' });
+  const aeBody = h('div');
+  const aeChevron = icon('chevDown', 16);
 
   function range() {
     const a = from.value || s.startDate;
     const b = to.value || lastDay;
     return a <= b ? [a, b] : [b, a];
+  }
+
+  function renderPresets() {
+    fill(presetHost, presets.map((p) => h('button', {
+      class: `preset-pill${activePreset === p.id ? ' active' : ''}`,
+      onclick: () => {
+        activePreset = p.id;
+        from.value = p.a;
+        to.value = p.b;
+        renderPresets();
+        refresh();
+      },
+    }, p.label)));
   }
 
   function refresh() {
@@ -28,59 +93,80 @@ export async function exportView() {
     const filled = keys.filter((k) => P.getDay(k)).length;
     const secs = s.skipEmpty ? filled : keys.length;
     const notBacked = Object.values(project.media).filter((m) => !m.driveId).length;
-    fill(info, 
-      `${filled} of ${keys.length} days filled. The video will be ${fmtTime(secs)} long`,
-      s.skipEmpty && filled < keys.length ? ' (empty days are skipped).' : '.',
-      notBacked > 0 && !G.isSignedIn() ? h('span', {}, h('br'), `${notBacked} item(s) aren't backed up yet, so the After Effects folder in Drive will be missing them. Sync first.`) : null,
-    );
+
+    heroSub.textContent = `${s.width}×${s.height} vertical · ${s.fps} fps · ${fmtTime(secs)} output`;
+    rangeSummaryBadge.textContent = `${filled} of ${keys.length} days`;
+    durationBadge.textContent = `${fmtTime(secs)} total`;
+    renderBtnLabel.textContent = secs > 0 ? `Render ${fmtTime(secs)} MP4` : 'Render MP4';
+
+    if (notBacked > 0 && G.isConfigured() && !G.isSignedIn()) {
+      syncWarning.hidden = false;
+      syncWarning.textContent = `${notBacked} item${notBacked === 1 ? '' : 's'} not backed up yet — sync before using the After Effects folder in Drive.`;
+    } else {
+      syncWarning.hidden = true;
+    }
   }
 
-  const opt = (label, prop) => h('label', { class: 'check' }, h('input', {
-    type: 'checkbox', checked: s[prop],
-    onchange: async (e) => { await P.updateSettings({ [prop]: e.target.checked }); refresh(); },
-  }), label);
+  const audioSwitch = toggleSwitch({
+    checked: s.audio,
+    ariaLabel: 'Include sound',
+    onchange: async (on) => { await P.updateSettings({ audio: on }); refresh(); },
+  });
+  const skipSwitch = toggleSwitch({
+    checked: s.skipEmpty,
+    ariaLabel: 'Skip empty days',
+    onchange: async (on) => { await P.updateSettings({ skipEmpty: on }); refresh(); },
+  });
 
   async function renderNow() {
     const [a, b] = range();
-    const name = `video-diary_${a}_to_${b}.mp4`;
+    const name = `${slugify(s.title)}_${a}_to_${b}.mp4`;
     let writable = null;
     try {
       writable = await pickSaveFile(name);
     } catch {
       return; // cancelled the save dialog
     }
-    const prog = progressDialog('Rendering your video', { cancellable: true });
+    const prog = progressDialog('Rendering your video', { cancellable: true, withPreview: true });
     const wake = await navigator.wakeLock?.request('screen').catch(() => null);
     try {
       const blob = await renderMp4({
         project, from: a, to: b, getBlob: S.assetBlob, writable, signal: prog.signal,
-        onProgress: (done, total, eta) => prog.update(done / total, `Day ${done} of ${total} · about ${fmtTime(eta)} left. Keep this screen open.`),
+        onProgress: (done, total, eta, frameCanvas) => {
+          prog.update(done / total, `Day ${done} of ${total} · ~${fmtTime(eta)} left. Keep screen open.`, frameCanvas);
+        },
       });
       prog.close();
       if (!blob) {
         toast('Saved ✓');
-        fill(result, h('p', {}, `Saved ${name}.`));
+        fill(result, h('div', { class: 'card' }, h('p', { class: 'small' }, `Saved ${name}.`)));
         return;
       }
       const file = new File([blob], name, { type: 'video/mp4' });
-      fill(result, 
-        h('video', { class: 'result-video', controls: true, playsInline: true, src: URL.createObjectURL(blob) }),
-        h('p', { class: 'muted small' }, `${name} · ${fmtBytes(blob.size)}`),
-        h('div', { class: 'row wrap' },
-          h('button', { class: 'btn primary', onclick: () => downloadBlob(blob, name) }, 'Download'),
-          navigator.canShare?.({ files: [file] }) && h('button', { class: 'btn', onclick: () => navigator.share({ files: [file] }).catch(() => {}) }, 'Share…'),
-          G.isConfigured() && h('button', {
-            class: 'btn',
-            onclick: async (e) => {
-              e.target.disabled = true;
-              const p = progressDialog('Saving to Google Drive');
-              try {
-                if (!G.isSignedIn()) await G.signIn();
-                await G.uploadExport(blob, name);
-                toast('Saved to the Video Diary folder in Drive');
-              } catch (err) { errorToast(err); e.target.disabled = false; } finally { p.close(); }
-            },
-          }, 'Save to Google Drive')),
+      fill(result,
+        h('div', { class: 'card stack-sm' },
+          h('video', { class: 'result-video', controls: true, playsInline: true, src: objectUrl(blob) }),
+          h('p', { class: 'muted small' }, `${name} · ${fmtBytes(blob.size)}`),
+          h('div', { class: 'row wrap' },
+            h('button', { class: 'btn primary', onclick: () => downloadBlob(blob, name) }, icon('download', 15), h('span', {}, 'Download')),
+            navigator.canShare?.({ files: [file] }) && h('button', {
+              class: 'btn sand',
+              onclick: () => navigator.share({ files: [file] }).catch(() => {}),
+            }, icon('share', 15), h('span', {}, 'Share…')),
+            G.isConfigured() && h('button', {
+              class: 'btn sand',
+              onclick: async (e) => {
+                e.currentTarget.disabled = true;
+                const p = progressDialog('Saving to Google Drive');
+                try {
+                  if (!G.isSignedIn()) await G.signIn();
+                  await G.uploadExport(blob, name);
+                  toast('Saved to the Video Diary folder in Drive');
+                } catch (err) { errorToast(err); e.currentTarget.disabled = false; } finally { p.close(); }
+              },
+            }, 'Save to Google Drive'),
+          ),
+        ),
       );
     } catch (err) {
       prog.close();
@@ -94,36 +180,70 @@ export async function exportView() {
   function aeScript() {
     const [a, b] = range();
     const js = buildAeScript(project, a, b);
-    downloadBlob(new Blob([js], { type: 'text/plain' }), `video-diary_${a}_to_${b}.jsx`);
+    downloadBlob(new Blob([js], { type: 'text/plain' }), `${slugify(s.title)}_${a}_to_${b}.jsx`);
   }
 
-  refresh();
-  return h('div', { class: 'export pad' },
-    h('h2', {}, 'Export'),
-    h('section', { class: 'card' },
-      h('div', { class: 'row wrap' },
-        h('label', { class: 'field inline' }, h('span', {}, 'From'), from),
-        h('label', { class: 'field inline' }, h('span', {}, 'To'), to)),
-      h('div', { class: 'row wrap' }, opt('Include sound', 'audio'), opt('Skip empty days', 'skipEmpty')),
-      info,
-      h('p', { class: 'muted small' }, 'Tip: export a single week to check how it looks before doing the whole year.'),
-    ),
-    h('section', { class: 'card' },
-      h('h3', {}, 'Make the video here'),
-      h('p', { class: 'muted small' }, `${s.width}×${s.height}, ${s.fps} fps MP4. A whole year takes a while: a computer is much quicker than a phone. On a computer you'll be asked where to save it first.`),
-      h('button', { class: 'btn primary', onclick: renderNow }, 'Render MP4'),
-      result,
-    ),
-    h('section', { class: 'card' },
-      h('h3', {}, 'Build it in After Effects'),
-      h('ol', { class: 'small' },
-        h('li', {}, 'Sync, so all clips and photos are in Google Drive.'),
-        h('li', {}, 'On your computer, open drive.google.com, right-click the "Video Diary" folder, choose Download, and unzip it.'),
-        h('li', {}, `Install the font "${project.overlay.font}" from fonts.google.com (After Effects looks for ${postScriptName(project.overlay.font, project.overlay.weight)}).`),
-        h('li', {}, 'Download the script below. In After Effects: File › Scripts › Run Script File…, pick the script, then pick the unzipped Video Diary folder.'),
+  function renderAe() {
+    aeChevron.style.transform = aeOpen ? 'rotate(180deg)' : 'rotate(0)';
+    if (!aeOpen) { aeBody.replaceChildren(); return; }
+    fill(aeBody,
+      h('div', { class: 'ae-body stack-sm' },
+        h('ol', { class: 'small muted ae-steps' },
+          h('li', {}, 'Sync so all clips and photos are in Google Drive.'),
+          h('li', {}, 'On your computer, open drive.google.com, right-click "Video Diary", choose Download, and unzip it.'),
+          h('li', {}, `Install "${project.overlay.font}" from fonts.google.com (After Effects looks for ${postScriptName(project.overlay.font, project.overlay.weight)}).`),
+          h('li', {}, 'Download the script below. In After Effects: File › Scripts › Run Script File…, pick the script, then the unzipped folder.'),
+        ),
+        h('button', { class: 'btn sand', onclick: aeScript }, icon('download', 15), h('span', {}, 'Download After Effects script (.jsx)')),
+        h('p', { class: 'muted small' }, 'Creates one comp: one layer per clip/photo, zoom keyframes, and a single Date Controls null.'),
       ),
-      h('button', { class: 'btn', onclick: aeScript }, 'Download After Effects script'),
-      h('p', { class: 'muted small' }, 'You get one comp: one layer per clip or photo, zoom keyframes on photos, and one "Date" text layer with a keyframe per day.'),
+    );
+  }
+
+  renderPresets();
+  refresh();
+  renderAe();
+
+  return h('div', { class: 'export narrow stack' },
+    presetHost,
+    h('section', { class: 'card list-card' },
+      h('div', { class: 'list-row' },
+        h('div', {}, h('span', { class: 'muted small' }, 'From'), h('div', {}, from)),
+        rangeSummaryBadge,
+      ),
+      h('div', { class: 'list-row' },
+        h('div', {}, h('span', { class: 'muted small' }, 'To'), h('div', {}, to)),
+        durationBadge,
+      ),
+      h('div', { class: 'list-row' },
+        h('span', { class: 'small', style: { fontWeight: '600' } }, 'Include sound'),
+        audioSwitch,
+      ),
+      h('div', { class: 'list-row' },
+        h('span', { class: 'small', style: { fontWeight: '600' } }, 'Skip empty days'),
+        skipSwitch,
+      ),
+    ),
+    syncWarning,
+    h('button', { class: 'btn primary full lg', onclick: renderNow }, icon('play', 15), renderBtnLabel),
+    h('p', { class: 'muted small center' }, 'Tip: try "Last 7 days" first to check pacing & date styling. Desktop Chrome streams long exports straight to disk.'),
+    result,
+    h('section', { class: 'card accordion-card' },
+      h('button', {
+        class: 'accordion-head',
+        'aria-expanded': String(aeOpen),
+        onclick: (e) => {
+          aeOpen = !aeOpen;
+          e.currentTarget.setAttribute('aria-expanded', String(aeOpen));
+          renderAe();
+        },
+      },
+      h('div', {},
+        h('strong', { class: 'small' }, 'Build in After Effects'),
+        h('p', { class: 'muted small', style: { margin: '2px 0 0' } }, 'Download a .jsx comp builder for desktop editing'),
+      ),
+      aeChevron),
+      aeBody,
     ),
   );
 }

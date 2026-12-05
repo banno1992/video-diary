@@ -1,6 +1,7 @@
 // Drawing code shared by the editor preview, the design screen and the
 // final render, so what you see is what you export.
 import { formatTemplate } from './dates.js';
+import { FONTS } from './project.js';
 
 // A "view" frames a picture or video inside the 9:16 output.
 //   zoom: 1 = fills the frame exactly (cover), 2 = twice as close
@@ -54,7 +55,33 @@ export function fontString(o, px) {
   return `${o.weight || 400} ${px}px "${o.font}"`;
 }
 
+const loadedFonts = new Set();
+export function loadFontStylesheet(fontName) {
+  if (!fontName || loadedFonts.has(fontName)) return;
+  const spec = FONTS.find(([name]) => name === fontName);
+  if (!spec) return;
+  loadedFonts.add(fontName);
+  const [name, weights] = spec;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = `https://fonts.googleapis.com/css2?family=${name.replace(/ /g, '+')}:wght@${weights.join(';')}&display=swap`;
+  document.head.append(link);
+}
+
+export function loadAllFontStylesheets() {
+  const missing = FONTS.filter(([name]) => !loadedFonts.has(name));
+  if (!missing.length) return;
+  missing.forEach(([name]) => loadedFonts.add(name));
+  const fam = missing.map(([name, weights]) =>
+    `family=${name.replace(/ /g, '+')}:wght@${weights.join(';')}`).join('&');
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = `https://fonts.googleapis.com/css2?${fam}&display=swap`;
+  document.head.append(link);
+}
+
 export async function ensureFont(o) {
+  loadFontStylesheet(o.font);
   try {
     await document.fonts.load(fontString(o, 48), 'AaBb0123');
   } catch {
@@ -77,16 +104,35 @@ export function drawOverlay(ctx, o, key, startKey, outW, outH) {
   ctx.font = fontString(o, px);
   ctx.textAlign = o.align || 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = o.color;
   if ('letterSpacing' in ctx) ctx.letterSpacing = `${(o.letterSpacing || 0) * px}px`;
-  if (o.shadow) {
+  const lh = px * (o.lineHeight || 1.15);
+  const x = o.x * outW;
+  const y0 = o.y * outH - ((lines.length - 1) * lh) / 2;
+
+  if (o.backdrop) {
+    const widths = lines.map((l) => ctx.measureText(l).width);
+    const maxW = Math.max(...widths, px);
+    const padX = px * 0.65;
+    const padY = px * 0.36;
+    const boxW = maxW + padX * 2;
+    const boxH = lines.length * lh + padY * 1.5;
+    let bx = x - boxW / 2;
+    if (o.align === 'left') bx = x - padX;
+    if (o.align === 'right') bx = x - maxW - padX;
+    const by = y0 - lh / 2 - padY * 0.75;
+    ctx.fillStyle = 'rgba(26, 24, 20, 0.54)';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(bx, by, boxW, boxH, Math.min(boxH / 2, px * 0.9));
+    else ctx.rect(bx, by, boxW, boxH);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = o.color;
+  if (o.shadow && !o.backdrop) {
     ctx.shadowColor = 'rgba(0,0,0,0.55)';
     ctx.shadowBlur = px * 0.25;
     ctx.shadowOffsetY = px * 0.04;
   }
-  const lh = px * (o.lineHeight || 1.15);
-  const x = o.x * outW;
-  const y0 = o.y * outH - ((lines.length - 1) * lh) / 2;
   lines.forEach((line, i) => ctx.fillText(line, x, y0 + i * lh));
   ctx.restore();
 }

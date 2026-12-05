@@ -1,4 +1,4 @@
-// Small DOM helpers: h() builds elements, plus toasts and a progress dialog.
+// Small DOM helpers: h() builds elements, plus queued toasts, toggle switches, and accessible dialogs.
 
 export function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
@@ -29,13 +29,49 @@ export function fill(el, ...children) {
   return el;
 }
 
-export function toast(msg, { error = false, ms = 3500 } = {}) {
-  const el = h('div', { class: `toast${error ? ' error' : ''}`, role: 'status' }, msg);
+// Olive toggle switch button (accessible role="switch").
+export function toggleSwitch({ checked = false, onchange, ariaLabel = '', dark = false } = {}) {
+  let state = !!checked;
+  const btn = h('button', {
+    type: 'button',
+    role: 'switch',
+    'aria-checked': String(state),
+    'aria-label': ariaLabel || undefined,
+    class: `switch${state ? ' on' : ''}${dark ? ' on-sage' : ''}`,
+    onclick: () => {
+      state = !state;
+      btn.classList.toggle('on', state);
+      btn.setAttribute('aria-checked', String(state));
+      onchange?.(state);
+    },
+  });
+  btn.setChecked = (v) => {
+    state = !!v;
+    btn.classList.toggle('on', state);
+    btn.setAttribute('aria-checked', String(state));
+  };
+  return btn;
+}
+
+// Single toast slot so back-to-back toasts never stack/overlap awkwardly.
+let activeToast = null;
+let toastTimer = null;
+export function toast(msg, { error = false, ms = 3200 } = {}) {
+  if (activeToast) {
+    activeToast.remove();
+    activeToast = null;
+  }
+  clearTimeout(toastTimer);
+  const el = h('div', { class: `toast${error ? ' error' : ''}`, role: 'status', 'aria-live': 'polite' }, msg);
   document.body.append(el);
+  activeToast = el;
   requestAnimationFrame(() => el.classList.add('show'));
-  setTimeout(() => {
+  toastTimer = setTimeout(() => {
     el.classList.remove('show');
-    setTimeout(() => el.remove(), 300);
+    setTimeout(() => {
+      if (activeToast === el) activeToast = null;
+      el.remove();
+    }, 260);
   }, ms);
 }
 
@@ -45,42 +81,62 @@ export function errorToast(err) {
   toast(err?.message || String(err), { error: true, ms: 6000 });
 }
 
-// A modal with a progress bar. Returns { update(fraction, text), close(), signal }.
-export function progressDialog(title, { cancellable = false } = {}) {
+// A modal with a progress bar (and optional live 9:16 preview thumbnail).
+// Returns { update(fraction, text, previewSource), close(), signal }.
+export function progressDialog(title, { cancellable = false, withPreview = false } = {}) {
   const ctrl = new AbortController();
   const bar = h('div', { class: 'bar-fill' });
-  const text = h('p', { class: 'muted' }, '');
-  const dlg = h('div', { class: 'modal' },
+  const text = h('p', { class: 'muted small' }, '');
+  const thumb = withPreview ? h('canvas', { width: 54, height: 96, class: 'prog-thumb' }) : null;
+  const thumbCtx = thumb ? thumb.getContext('2d') : null;
+  const dlg = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
     h('div', { class: 'modal-card' },
-      h('h3', {}, title),
+      h('div', { class: 'prog-head' },
+        thumb,
+        h('div', { class: 'prog-meta' }, h('h3', {}, title), text),
+      ),
       h('div', { class: 'bar' }, bar),
-      text,
-      cancellable && h('button', { class: 'btn', onclick: () => ctrl.abort() }, 'Cancel'),
+      cancellable && h('button', { class: 'btn full', onclick: () => ctrl.abort() }, 'Cancel'),
     ),
   );
   document.body.append(dlg);
   return {
     signal: ctrl.signal,
-    update(f, t) {
+    update(f, t, previewCanvas) {
       if (f != null) bar.style.width = `${Math.round(Math.min(1, Math.max(0, f)) * 100)}%`;
       if (t != null) text.textContent = t;
+      if (thumbCtx && previewCanvas) {
+        thumbCtx.drawImage(previewCanvas, 0, 0, thumb.width, thumb.height);
+      }
     },
     close: () => dlg.remove(),
   };
 }
 
-export function confirmDialog(message, okLabel = 'OK') {
+export function confirmDialog(message, okLabel = 'OK', { danger = false, title = null, cancelLabel = 'Cancel', altLabel = null } = {}) {
   return new Promise((resolve) => {
-    const close = (v) => { dlg.remove(); resolve(v); };
-    const dlg = h('div', { class: 'modal' },
-      h('div', { class: 'modal-card' },
-        h('p', {}, message),
-        h('div', { class: 'row end' },
-          h('button', { class: 'btn', onclick: () => close(false) }, 'Cancel'),
-          h('button', { class: 'btn primary', onclick: () => close(true) }, okLabel),
-        ),
+    const close = (v) => {
+      window.removeEventListener('keydown', onKey);
+      dlg.remove();
+      resolve(v);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(false); };
+    window.addEventListener('keydown', onKey);
+    const dlg = h('div', {
+      class: 'modal',
+      role: 'dialog',
+      'aria-modal': 'true',
+      onclick: (e) => { if (e.target === dlg) close(false); },
+    },
+    h('div', { class: 'modal-card' },
+      title && h('h3', {}, title),
+      h('p', { class: 'modal-msg' }, message),
+      h('div', { class: 'row end wrap' },
+        h('button', { class: 'btn', onclick: () => close(false) }, cancelLabel),
+        altLabel && h('button', { class: 'btn danger-soft', onclick: () => close('alt') }, altLabel),
+        h('button', { class: `btn ${danger ? 'danger-solid' : 'primary'}`, onclick: () => close(true) }, okLabel),
       ),
-    );
+    ));
     document.body.append(dlg);
   });
 }
