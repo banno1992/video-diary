@@ -146,3 +146,8 @@ textarea.input { resize: vertical; }
 .strip-window { position: absolute; top: 0; bottom: 0; border: 3px solid var(--accent); border-radius: 6px; pointer-events: none;
   box-shadow: 0 0 0 1px rgba(0,0,0,0.4); }
 .strip-head { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; pointer-events: none; }
+
+.row.cal-actions { flex-wrap: nowrap; position: sticky; top: calc(env(safe-area-inset-top) + 56px); z-index: 4; background: var(--bg);
+  margin: 0 -14px; padding: 8px 14px; }
+.cal-actions .btn { flex: 1; text-align: center; padding: 9px 10px; font-size: 0.92rem; }
+a.btn { text-decoration: none; display: inline-block; }

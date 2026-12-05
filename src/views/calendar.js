@@ -56,6 +56,15 @@ export async function calendarView() {
     inbox.length ? h('a', { class: 'pill', href: '#/inbox' }, `${inbox.length} item${inbox.length === 1 ? '' : 's'} in your inbox`) : null,
   );
 
+  const actions = h('div', { class: 'row wrap cal-actions' },
+      keys.includes(today) && !P.getDay(today) ? h('a', { class: 'btn primary', href: `#/day/${today}` }, "Pick today's second") : null,
+      h('button', { class: 'btn', onclick: async () => {
+        const { nextDayToFill } = await import('./day.js');
+        const k = await nextDayToFill('0000-00-00');
+        if (k) location.hash = `#/day/${k}`;
+        else errorToast(new Error('No days with clips waiting. Share some from Google Photos first.'));
+      } }, 'Fill days from inbox ›'));
+
   let todayEl = null;
   const monthEls = months.map((mo) => {
     const first = fromKey(mo.keys[0]);
@@ -83,7 +92,7 @@ export async function calendarView() {
       h('div', { class: 'grid' }, cells));
   });
 
-  const el = h('div', { class: 'calendar pad' }, summary, monthEls,
+  const el = h('div', { class: 'calendar pad' }, summary, actions, monthEls,
     h('p', { class: 'muted small center' }, `Ends ${addDays(startDate, length - 1)}`));
   if (todayEl) setTimeout(() => todayEl.scrollIntoView({ block: 'center' }), 50);
   return el;

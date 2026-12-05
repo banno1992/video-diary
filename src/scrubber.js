@@ -8,7 +8,7 @@ const STRIP_H = 56;
 const FRAME_MAX = 240; // longest side of the cached frames, px
 const MAX_FRAMES = 400;
 
-export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScrub, onCommit }) {
+export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScrub, onCommit, onFrames }) {
   const frames = []; // sorted { t, bmp }
   let aspect = 16 / 9;
   let startT = start;
@@ -157,6 +157,7 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
         if (++n % 10 === 0) drawStrip();
       }
       drawStrip();
+      if (!disposed) onFrames?.(frames);
     } catch (err) {
       console.warn('Filmstrip failed', err);
     } finally {

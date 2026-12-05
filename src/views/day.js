@@ -5,15 +5,17 @@ import * as M from '../media.js';
 import * as S from '../sync.js';
 import * as G from '../google.js';
 import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog } from '../ui.js';
-import { addDays, diffDays } from '../dates.js';
+import { addDays, diffDays, todayKey } from '../dates.js';
 import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, ensureFont, kenBurnsZoom, photoAt } from '../compose.js';
 import { createScrubber } from '../scrubber.js';
+import { suggestSecond } from '../suggest.js';
 import { thumbTile, importButtons, dayLabel, usedSourceIds } from './inbox.js';
 
 const PW = 540, PH = 960; // preview canvas size (half of 1080x1920)
 const MAX_PHOTOS = 4;
 
 export async function dayView(key, params) {
+  if (key === 'today' || !/^\d{4}-\d\d-\d\d$/.test(key || '')) key = todayKey();
   const project = P.get();
   const { startDate, length } = project.settings;
   const dayNum = diffDays(startDate, key) + 1;
@@ -162,12 +164,13 @@ export async function dayView(key, params) {
   video.addEventListener('seeked', nextSeek);
 
   const startLabel = h('span', {});
+  const hint = h('p', { class: 'muted small' }, 'Drag the box to choose your second.');
   function updateStartLabel() {
     startLabel.textContent = `Start at ${st.start.toFixed(2)}s of ${st.duration.toFixed(1)}s`;
   }
 
   // ---------- loading sources ----------
-  async function loadVideo(blob, { sourceId = null, isCut = false, start = 0, view = DEFAULT_VIEW, audio = true } = {}) {
+  async function loadVideo(blob, { sourceId = null, isCut = false, start = 0, view = DEFAULT_VIEW, audio = true, suggest = false } = {}) {
     stopPlay();
     scrubber?.dispose();
     scrubber = null;
@@ -180,12 +183,22 @@ export async function dayView(key, params) {
       video.onerror = () => rej(new Error('This video can\'t be played in the browser.'));
     });
     st.duration = video.duration;
+    st.userMoved = false;
+    hint.textContent = 'Drag the box to choose your second.';
     video.currentTime = start;
     if (!isCut) {
       scrubber = createScrubber({
         blob, duration: st.duration, start,
-        onScrub: (t) => { st.start = t; st.dirty = true; if (st.playing) stopPlay(), renderControls(); updateStartLabel(); requestSeek(t); },
+        onScrub: (t) => { st.userMoved = true; st.start = t; st.dirty = true; if (st.playing) stopPlay(), renderControls(); updateStartLabel(); requestSeek(t); },
         onCommit: (t) => requestSeek(t),
+        onFrames: async (frames) => {
+          if (!suggest || st.userMoved) return;
+          hint.textContent = 'Finding the best second…';
+          const t = await suggestSecond(blob, frames, st.duration).catch(() => null);
+          if (t == null || st.userMoved || st.videoBlob !== blob) return;
+          setStartSilently(t);
+          hint.textContent = '✨ Suggested second. Drag the box to change it.';
+        },
       });
     }
     renderControls();
@@ -210,7 +223,7 @@ export async function dayView(key, params) {
   async function pickInboxItem(item) {
     try {
       if (item.kind === 'video') {
-        await loadVideo(item.blob, { sourceId: item.id });
+        await loadVideo(item.blob, { sourceId: item.id, suggest: true });
         st.dirty = true;
       } else {
         const idx = st.photos.findIndex((p) => p.sourceId === item.id);
@@ -246,7 +259,15 @@ export async function dayView(key, params) {
     renderControls();
   }
 
+  function setStartSilently(t) {
+    st.start = Math.max(0, Math.min(Math.max(0, st.duration - 1), t));
+    scrubber?.setStart(st.start);
+    updateStartLabel();
+    requestSeek(st.start);
+  }
+
   function seekTo(t) {
+    st.userMoved = true;
     st.start = Math.max(0, Math.min(Math.max(0, st.duration - 1), t));
     st.dirty = true;
     if (st.playing) { stopPlay(); renderControls(); }
@@ -269,7 +290,7 @@ export async function dayView(key, params) {
             st.sourceId ? h('button', { class: 'link', onclick: reopenOriginal }, 'Choose a different second') : 'The original video is no longer on this device, so you can change the framing and sound only.')
           : h('div', { class: 'field' },
             startLabel, scrubber?.el,
-            h('p', { class: 'muted small' }, 'Drag the box to choose your second.'),
+            hint,
             h('div', { class: 'row wrap' }, step(-1), step(-0.1), step(-1 / 30), step(1 / 30), step(0.1), step(1))),
         h('div', { class: 'row wrap' }, playBtn,
           h('label', { class: 'check' }, h('input', {
@@ -323,7 +344,8 @@ export async function dayView(key, params) {
 
   function saveRow() {
     return h('div', { class: 'row wrap save-row' },
-      st.mode !== 'none' && h('button', { class: 'btn primary', onclick: save }, 'Save day'),
+      st.mode !== 'none' && h('button', { class: 'btn primary', onclick: () => save({ next: true }) }, 'Save & next day ›'),
+      st.mode !== 'none' && h('button', { class: 'btn', onclick: () => save() }, 'Save'),
       existing && h('button', { class: 'btn danger', onclick: async () => {
         if (!(await confirmDialog('Clear this day?', 'Clear'))) return;
         await P.clearDay(key);
@@ -344,7 +366,7 @@ export async function dayView(key, params) {
     return M.makeDayThumb((c, tw, th) => drawSource(c, source, w, hh, tw, th, view));
   }
 
-  async function save() {
+  async function save({ next = false } = {}) {
     stopPlay();
     const prog = progressDialog('Saving day');
     try {
@@ -389,7 +411,14 @@ export async function dayView(key, params) {
       st.dirty = false;
       toast('Saved ✓');
       prog.close();
-      reload(`#/day/${key}`);
+      if (next) {
+        const target = await nextDayToFill(key);
+        if (target) reload(`#/day/${target}`);
+        else {
+          toast('All caught up: no more days with clips waiting.');
+          reload('#/');
+        }
+      } else reload(`#/day/${key}`);
     } catch (err) {
       prog.close();
       errorToast(err);
@@ -442,6 +471,15 @@ export async function dayView(key, params) {
   if (pick) {
     const item = await M.getInbox(pick);
     if (item) await pickInboxItem(item);
+  } else if (!existing) {
+    // Only one thing waiting for this day? Select it straight away.
+    const used = usedSourceIds();
+    const waiting = (await M.inboxItems()).filter((i) => i.dayKey === key && !used.has(i.id));
+    const motionOnly = waiting.filter((i) => i.kind === 'video');
+    const only = waiting.length === 1 ? waiting[0]
+      : waiting.length === 2 && motionOnly.length === 1 && motionOnly[0].live ? motionOnly[0] // photo + its Live video
+        : null;
+    if (only) await pickInboxItem(only);
   }
   renderControls();
   renderCandidates();
@@ -472,6 +510,16 @@ export async function dayView(key, params) {
       window.removeEventListener('beforeunload', beforeUnload);
     },
   };
+}
+
+// The next empty day (after this one) that has unused clips in the inbox.
+export async function nextDayToFill(fromKey) {
+  const { startDate, length } = P.get().settings;
+  const last = addDays(startDate, length - 1);
+  const used = usedSourceIds();
+  const waiting = new Set((await M.inboxItems()).filter((i) => !used.has(i.id)).map((i) => i.dayKey));
+  const days = [...waiting].filter((k) => k >= startDate && k <= last && !P.getDay(k)).sort();
+  return days.find((k) => k > fromKey) || days[0] || null;
 }
 
 function reload(hash) {
