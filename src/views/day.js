@@ -11,6 +11,7 @@ import { addDays, diffDays, fromKey, monthName, todayKey } from '../dates.js';
 import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, ensureFont, kenBurnsZoom, photoAt } from '../compose.js';
 import { createScrubber } from '../scrubber.js';
 import { buildLoop, startLoopAudio } from '../loopcache.js';
+import * as J from '../jobs.js';
 import { suggestSecond } from '../suggest.js';
 import { thumbTile, importWithProgress, dayLabel, usedSourceIds } from './inbox.js';
 
@@ -32,6 +33,22 @@ async function bitmapToThumbUrl(bmp) {
 export async function dayView(key, params) {
   if (key === 'today' || !/^\d{4}-\d\d-\d\d$/.test(key || '')) key = todayKey();
   appState.lastEditedDay = key;
+
+  // Still being saved in the background? Wait for it, then open as normal.
+  if (J.isPending(key)) {
+    const onJob = (e) => {
+      if (e.detail.key === key && e.detail.state !== 'queued') window.dispatchEvent(new HashChangeEvent('hashchange'));
+    };
+    window.addEventListener('vd-jobs', onJob);
+    return {
+      el: h('div', { class: 'card center', style: { margin: '24px 16px' } },
+        h('span', { class: 'job-spinner big', 'aria-hidden': 'true' }),
+        h('h3', {}, `Saving ${dayLabel(key)}…`),
+        h('p', { class: 'muted small' }, 'This day opens by itself as soon as it\'s saved.'),
+        h('a', { class: 'btn sand', href: '#/' }, 'Back to calendar')),
+      cleanup: () => window.removeEventListener('vd-jobs', onJob),
+    };
+  }
 
   const project = P.get();
   const { startDate, length } = project.settings;
@@ -699,68 +716,80 @@ export async function dayView(key, params) {
     return M.makeDayThumb((c, tw, th) => drawSource(c, source, w, hh, tw, th, view));
   }
 
-  async function save({ next = false } = {}) {
+  // Saving: the quick parts happen now; cutting the clip / preparing photos
+  // runs in the background (see jobs.js) so you can carry on straight away.
+  async function save({ next = false, navigate = true } = {}) {
     stopPlay();
-    const prog = progressDialog('Saving day');
     try {
       const outW = project.settings.width, outH = project.settings.height;
-      let entry;
+      const oldIds = mediaIdsOf(existing);
+      const label = shortDay(key);
+      let thumb, run;
+
       if (st.mode === 'video') {
-        let mediaId = existing?.clip?.mediaId;
-        if (!st.isCut) {
-          prog.update(0, 'Cutting your second…');
-          const cut = await M.cutClip(st.videoBlob, st.start, { outW, outH, onProgress: (p) => prog.update(p) });
-          mediaId = M.uid();
-          await M.putAssetBlob(mediaId, cut.blob);
-          P.addMedia({ id: mediaId, kind: 'clip', name: `${key}_clip_${mediaId}.mp4`, mime: 'video/mp4', width: cut.width, height: cut.height, duration: 1, hasAudio: cut.hasAudio });
-          if (!cut.hasAudio && st.audio) toast('This clip has no sound that could be kept.');
+        thumb = await thumbFrom(video, video.videoWidth, video.videoHeight, st.view);
+        const clip = { view: { ...st.view }, audio: st.audio, sourceId: st.sourceId,
+          start: st.isCut ? (existing?.clip?.start ?? 0) : st.start };
+        if (st.isCut) {
+          // only framing / sound changed: nothing heavy to do
+          await P.setDay(key, { kind: 'clip', clip: { ...clip, mediaId: existing.clip.mediaId }, thumb });
+        } else {
+          const blob = st.videoBlob, start = st.start, wantAudio = st.audio;
+          run = async (onProgress) => {
+            const cut = await M.cutClip(blob, start, { outW, outH, onProgress });
+            const mediaId = M.uid();
+            await M.putAssetBlob(mediaId, cut.blob);
+            P.addMedia({ id: mediaId, kind: 'clip', name: `${key}_clip_${mediaId}.mp4`, mime: 'video/mp4', width: cut.width, height: cut.height, duration: 1, hasAudio: cut.hasAudio });
+            await P.setDay(key, { kind: 'clip', clip: { ...clip, mediaId }, thumb });
+            await removeUnused(oldIds);
+            if (!cut.hasAudio && wantAudio) toast(`${label}: this clip has no sound that could be kept.`);
+          };
         }
-        entry = {
-          kind: 'clip',
-          clip: { mediaId, view: st.view, audio: st.audio, sourceId: st.sourceId, start: st.isCut ? (existing?.clip?.start ?? 0) : st.start },
-          thumb: await thumbFrom(video, video.videoWidth, video.videoHeight, st.view),
-        };
       } else if (st.mode === 'photos') {
-        const photos = [];
-        for (let i = 0; i < st.photos.length; i++) {
-          const p = st.photos[i];
-          let mediaId = p.mediaId;
-          if (!mediaId) {
-            prog.update(i / st.photos.length, `Preparing photo ${i + 1}…`);
-            const item = await M.getInbox(p.sourceId);
-            const prepared = await M.preparePhoto(item.blob);
-            mediaId = M.uid();
-            await M.putAssetBlob(mediaId, prepared.blob);
-            P.addMedia({ id: mediaId, kind: 'photo', name: `${key}_photo_${mediaId}.jpg`, mime: 'image/jpeg', width: prepared.width, height: prepared.height });
-          }
-          photos.push({ mediaId, view: p.view, motion: p.motion, sourceId: p.sourceId || null });
-        }
         const p0 = st.photos[0];
-        entry = { kind: 'photos', photos, thumb: await thumbFrom(p0.bitmap, p0.bitmap.width, p0.bitmap.height, p0.view) };
+        thumb = await thumbFrom(p0.bitmap, p0.bitmap.width, p0.bitmap.height, p0.view);
+        const items = st.photos.map((p) => ({ mediaId: p.mediaId, sourceId: p.sourceId || null, view: { ...p.view }, motion: p.motion }));
+        run = async (onProgress) => {
+          const photos = [];
+          for (let i = 0; i < items.length; i++) {
+            const p = items[i];
+            let mediaId = p.mediaId;
+            if (!mediaId) {
+              onProgress(i / items.length);
+              const item = await M.getInbox(p.sourceId);
+              if (!item) throw new Error('the original photo is no longer in the inbox');
+              const prepared = await M.preparePhoto(item.blob);
+              mediaId = M.uid();
+              await M.putAssetBlob(mediaId, prepared.blob);
+              P.addMedia({ id: mediaId, kind: 'photo', name: `${key}_photo_${mediaId}.jpg`, mime: 'image/jpeg', width: prepared.width, height: prepared.height });
+            }
+            photos.push({ mediaId, view: p.view, motion: p.motion, sourceId: p.sourceId });
+          }
+          onProgress(1);
+          await P.setDay(key, { kind: 'photos', photos, thumb });
+          await removeUnused(oldIds);
+        };
       } else return false;
 
-      const oldIds = mediaIdsOf(existing);
-      await P.setDay(key, entry);
-      await removeUnused(oldIds);
+      if (run) J.enqueue({ key, label, thumb, run });
+      else await removeUnused(oldIds);
       setDirty(false);
-      prog.close();
+      if (!navigate) return true;
 
       if (next) {
         const target = await nextDayToFill(key);
         if (target) {
-          toast(`Saved ✓ · Next: ${shortDay(target)}`);
+          toast(`Next: ${shortDay(target)}`);
           reload(`#/day/${target}`);
         } else {
-          toast('Saved ✓ · All caught up!');
+          toast('All caught up!');
           reload('#/');
         }
       } else {
-        toast('Saved ✓');
-        reload(`#/day/${key}`);
+        reload('#/');
       }
       return true;
     } catch (err) {
-      prog.close();
       errorToast(err);
       return false;
     }
@@ -918,7 +947,7 @@ export async function dayView(key, params) {
       return true;
     }
     if (choice === true) {
-      return await save({ next: false });
+      return await save({ next: false, navigate: false });
     }
     return false;
   };
@@ -972,7 +1001,7 @@ export async function nextDayToFill(fromKey) {
   const last = addDays(startDate, length - 1);
   const used = usedSourceIds();
   const waiting = new Set((await M.inboxItems()).filter((i) => !used.has(i.id)).map((i) => i.dayKey));
-  const days = [...waiting].filter((k) => k >= startDate && k <= last && !P.getDay(k)).sort();
+  const days = [...waiting].filter((k) => k >= startDate && k <= last && !P.getDay(k) && !J.isPending(k)).sort();
   return days.find((k) => k > fromKey) || days[0] || null;
 }
 

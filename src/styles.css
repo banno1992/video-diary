@@ -1287,3 +1287,33 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (min-width: 860px) {
   .toast { bottom: 24px; }
 }
+
+/* Background save strip (src/jobs.js) */
+.job-strip {
+  position: fixed; left: 10px; right: 10px; z-index: 40;
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 8px);
+  background: var(--paper); color: var(--ink);
+  border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 6px 20px rgba(39, 36, 30, 0.14);
+  padding: 8px 12px 10px; max-width: 520px; margin: 0 auto;
+}
+.job-strip[hidden] { display: none; }
+@media (min-width: 860px) { .job-strip { bottom: 16px; } }
+.job-row { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; font-weight: 600; }
+.job-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
+.job-bar { height: 4px; border-radius: 2px; background: var(--sand); overflow: hidden; margin-top: 6px; }
+.job-bar-fill { height: 100%; width: 0; background: var(--sage); transition: width 0.2s; }
+.job-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--sage-tint);
+  border-top-color: var(--sage); animation: spin 0.8s linear infinite; flex: none; display: inline-block; }
+.job-spinner.big { width: 28px; height: 28px; border-width: 3px; margin-bottom: 8px; }
+.cell.saving .cell-img { opacity: 0.6; }
+.cell-saving { position: absolute; right: 5px; bottom: 5px; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.45); border-top-color: #fff; animation: spin 0.8s linear infinite; }
+/* keep toasts and the + button clear of the save strip */
+body.jobs-active .toast { bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 76px); }
+body.jobs-active .sheet-fab { bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 72px); }
+@media (min-width: 860px) {
+  body.jobs-active .toast { bottom: 84px; }
+  body.jobs-active .sheet-fab { bottom: 80px; }
+}

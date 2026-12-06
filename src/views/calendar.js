@@ -6,6 +6,7 @@ import { icon } from '../icons.js';
 import { rangeKeys, fromKey, monthName, weekdayName, todayKey, addDays } from '../dates.js';
 import { usedSourceIds } from './inbox.js';
 import { openWatchModal } from './watch.js';
+import * as J from '../jobs.js';
 
 function welcomeIllustration() {
   const wrap = h('div', { class: 'welcome-art', 'aria-hidden': 'true' });
@@ -217,16 +218,19 @@ export async function calendarView() {
     const cells = [];
     for (let i = 0; i < lead; i++) cells.push(h('div', { class: 'cell blank' }));
     for (const k of mo.keys) {
-      const day = P.getDay(k);
+      const pend = J.pendingDays().get(k);
+      const day = P.getDay(k) || (pend ? { thumb: pend.thumb } : null);
       const n = inboxByDay.get(k) || 0;
       const isPastEmpty = !day && k < today;
       const cell = h('a', {
         href: `#/day/${k}`,
-        class: `cell${day ? ' filled' : ''}${isPastEmpty ? ' missed' : ''}${k === today ? ' today' : ''}${k > today ? ' future' : ''}`,
+        'data-key': k,
+        class: `cell${day ? ' filled' : ''}${pend ? ' saving' : ''}${isPastEmpty ? ' missed' : ''}${k === today ? ' today' : ''}${k > today ? ' future' : ''}`,
         title: k,
       },
       day?.thumb ? h('img', { src: day.thumb, alt: '', class: 'cell-img', loading: 'lazy' }) : null,
       day ? h('div', { class: 'cell-scrim', 'aria-hidden': 'true' }) : null,
+      pend ? h('span', { class: 'cell-saving', 'aria-label': 'Saving' }) : null,
       h('span', { class: 'num' }, fromKey(k).getDate()),
       !day && n ? h('span', { class: 'dot', title: `${n} waiting in inbox` }, n) : null,
       day?.kind === 'photos' ? h('span', { class: 'kind', title: 'Photo day' }, icon('photos', 12)) : null);
@@ -282,5 +286,23 @@ export async function calendarView() {
   if (scrollTargetEl && focusMonth.id !== months[0]?.id) {
     setTimeout(() => scrollTargetEl.scrollIntoView({ block: 'center', behavior: 'auto' }), 40);
   }
-  return { el, fab };
+  // When a background save finishes, update that day's square in place.
+  const onJob = (e) => {
+    const { key: k, state } = e.detail;
+    if (state === 'queued') return;
+    const cell = el.querySelector(`.cell[data-key="${k}"]`);
+    if (!cell) return;
+    cell.classList.remove('saving');
+    cell.querySelector('.cell-saving')?.remove();
+    const day = P.getDay(k);
+    const img = cell.querySelector('.cell-img');
+    if (day?.thumb && img) img.src = day.thumb;
+    if (!day) {
+      cell.classList.remove('filled');
+      img?.remove();
+      cell.querySelector('.cell-scrim')?.remove();
+    }
+  };
+  window.addEventListener('vd-jobs', onJob);
+  return { el, fab, cleanup: () => window.removeEventListener('vd-jobs', onJob) };
 }

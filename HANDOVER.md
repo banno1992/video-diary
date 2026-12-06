@@ -77,3 +77,9 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 - `src/views/day.js`: `ensureLoop()` builds the loop when playback starts; the `<video>` element plays only until the loop is ready, then `frame()` draws from memory. `dropLoop()` frees it when the start changes, a new video loads, or the screen closes. Video frames are no longer cleared to black while the `<video>` element is seeking.
 - Saved clips (`isCut`) now load with `start: 0` (the cut file begins at 0); saving keeps the original `clip.start`.
 - If you change playback in `day.js`, keep `stopPlay()` stopping `loopPlayer` and keep `dropLoop()` in `cleanup`.
+
+## 6. Background saving (Claude, 6 Dec 2026)
+
+- `src/jobs.js` *(new)*: a one-at-a-time queue. `enqueue({ key, label, thumb, run })`, `isPending(key)`, `pendingDays()`. Shows a progress strip above the bottom nav, adds `body.jobs-active` (lifts toasts and `.sheet-fab`), fires `vd-jobs` events (`queued` / `done` / `failed`), and warns before closing the app mid-save.
+- `src/views/day.js` `save()`: thumbnail and framing are captured straight away; cutting the clip / preparing photos runs in the background job, which calls `P.setDay` when finished. **Save** now returns to the calendar; **Save & next** moves on immediately. The unsaved-changes guard calls `save({ navigate: false })`. Opening a day that is still saving shows a short "Saving…" card that reopens the day by itself.
+- `src/views/calendar.js`: cells have `data-key`; a pending day shows its thumbnail with a small spinner (`.cell.saving`), updated in place on `vd-jobs`.
