@@ -68,3 +68,12 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 
 - `npm run build` passes cleanly (`dist/` generated in ~1.1s).
 - Verified live production bundle (`vite preview`) in headless Chrome at both mobile (`390×844`) and desktop (`1180×820`) viewports across Welcome, Calendar, Day Editor, Inbox, Date Style, Export, and Settings with zero console errors or warnings.
+
+---
+
+## 5. Seamless preview loop (Claude, 6 Dec 2026)
+
+- `src/loopcache.js` *(new)*: `buildLoop(blob, start, { len })` decodes the chosen second (frames as ImageBitmaps capped near 540×960, plus an AudioBuffer with tiny edge fades) into memory. `startLoopAudio(loop, muted)` plays the sound on repeat and gives `position()` for the pictures (audio clock when running, `performance.now()` otherwise).
+- `src/views/day.js`: `ensureLoop()` builds the loop when playback starts; the `<video>` element plays only until the loop is ready, then `frame()` draws from memory. `dropLoop()` frees it when the start changes, a new video loads, or the screen closes. Video frames are no longer cleared to black while the `<video>` element is seeking.
+- Saved clips (`isCut`) now load with `start: 0` (the cut file begins at 0); saving keeps the original `clip.start`.
+- If you change playback in `day.js`, keep `stopPlay()` stopping `loopPlayer` and keep `dropLoop()` in `cleanup`.
