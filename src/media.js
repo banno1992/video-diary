@@ -84,6 +84,29 @@ async function photoInfo(file) {
 export const isHeicFile = (file) =>
   /image\/hei[cf]/i.test(file.type || '') || /\.(heic|heif)$/i.test(file.name || '');
 
+// What the file really is, from its first bytes. Google Photos sometimes hands
+// over a JPEG that still has the iPhone's .HEIC name, so the name can't be trusted.
+async function sniffImageType(file) {
+  const b = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const ascii = (from, to) => String.fromCharCode(...b.subarray(from, to));
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b[0] === 0x89 && ascii(1, 4) === 'PNG') return 'image/png';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  if (ascii(4, 8) === 'ftyp') return /^avi[fs]$/.test(ascii(8, 12)) ? 'image/avif' : 'image/heic';
+  return null;
+}
+
+// Makes sure a photo is something the browser can open. Real HEIC is converted
+// to JPEG; anything else just gets its true type (and extension) back.
+async function readablePhoto(file) {
+  const type = await sniffImageType(file).catch(() => null);
+  if (type === 'image/heic' || (!type && isHeicFile(file))) return heicToJpeg(file);
+  if (!type || type === file.type) return file;
+  const ext = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/avif': '.avif' }[type];
+  const name = isHeicFile(file) ? (file.name || 'photo').replace(/\.(heic|heif)$/i, '') + ext : file.name || 'photo' + ext;
+  return new File([file], name, { type, lastModified: file.lastModified });
+}
+
 // Chrome can't open HEIC, so convert it to JPEG (decoder loads only when needed).
 async function heicToJpeg(file) {
   const { heicTo } = await import('heic-to');
@@ -177,7 +200,7 @@ export async function importFiles(files, { onProgress } = {}) {
           motion.takenAtHint = (date || new Date(file.lastModified || Date.now())).getTime();
           queue.unshift(motion);
         }
-        if (isHeicFile(file)) file = await heicToJpeg(file);
+        file = await readablePhoto(file);
       }
       const info = video ? await videoInfo(file) : await photoInfo(file);
       date = date ||

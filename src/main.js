@@ -325,7 +325,10 @@ async function handleShare(id) {
   const ok = await receiveShared();
   if (ok.length) {
     const daysShared = [...new Set(ok.map((i) => i.dayKey))];
-    location.hash = daysShared.length === 1 && P.isSetUp() ? `#/day/${daysShared[0]}` : '#/inbox';
+    const target = daysShared.length === 1 && P.isSetUp() ? `#/day/${daysShared[0]}` : '#/inbox';
+    // Already showing the inbox (opened straight away while files arrived)? Redraw it.
+    if (location.hash === target) route();
+    else location.hash = target;
   }
 }
 
