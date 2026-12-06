@@ -1,5 +1,6 @@
 import './styles.css';
 import * as P from './project.js';
+import * as db from './db.js';
 import * as G from './google.js';
 import * as S from './sync.js';
 import * as M from './media.js';
@@ -273,15 +274,59 @@ async function start() {
   }
 
   const params = new URLSearchParams(location.search);
-  if (params.has('shared')) {
-    history.replaceState(null, '', location.pathname + (location.hash || '#/inbox'));
-    const ok = await receiveShared();
-    if (ok.length) {
-      const daysShared = [...new Set(ok.map((i) => i.dayKey))];
-      location.hash = daysShared.length === 1 && P.isSetUp() ? `#/day/${daysShared[0]}` : '#/inbox';
-    }
-  }
+  const shareId = params.get('shared');
+  if (shareId) history.replaceState(null, '', location.pathname + (location.hash || '#/inbox'));
   route();
+  if (shareId) handleShare(shareId).catch(errorToast);
+}
+
+// Shared files arrive in the background (see public/sw.js). Show how much
+// has come through, then read them into the inbox.
+async function waitForShare(id) {
+  if (id === '1') return; // older app version: files were stored before opening
+  const prog = progressDialog('Receiving from Google Photos');
+  prog.update(0, 'Starting…');
+  const mb = (n) => (n / 1e6).toFixed(n > 1e8 ? 0 : 1);
+  let lastNews = Date.now();
+  let finished = null;
+  const done = new Promise((resolve, reject) => { finished = { resolve, reject }; });
+  const onMsg = (e) => {
+    const m = e.data || {};
+    if (m.id !== id) return;
+    lastNews = Date.now();
+    if (m.type === 'share-progress') {
+      if (m.storing) prog.update(1, 'Saving to this phone…');
+      else if (m.total) prog.update(m.received / m.total, `${mb(m.received)} of ${mb(m.total)} MB`);
+      else prog.update(null, `${mb(m.received)} MB received`);
+    } else if (m.type === 'share-done') finished.resolve();
+    else if (m.type === 'share-failed') finished.reject(new Error(m.error || 'Sharing failed'));
+  };
+  navigator.serviceWorker?.addEventListener('message', onMsg);
+  navigator.serviceWorker?.startMessages?.();
+  // Also check the saved status, in case a message was missed.
+  const poll = setInterval(async () => {
+    const st = await db.get('kv', `share:${id}`).catch(() => null);
+    if (st?.state === 'done') finished.resolve();
+    else if (st?.state === 'failed') finished.reject(new Error(st.error || 'Sharing failed'));
+    else if (Date.now() - lastNews > (st ? 120000 : 20000)) finished.reject(new Error('The shared files never arrived. Try sharing again.'));
+  }, 1000);
+  try {
+    await done;
+  } finally {
+    clearInterval(poll);
+    navigator.serviceWorker?.removeEventListener('message', onMsg);
+    db.del('kv', `share:${id}`).catch(() => {});
+    prog.close();
+  }
+}
+
+async function handleShare(id) {
+  await waitForShare(id);
+  const ok = await receiveShared();
+  if (ok.length) {
+    const daysShared = [...new Set(ok.map((i) => i.dayKey))];
+    location.hash = daysShared.length === 1 && P.isSetUp() ? `#/day/${daysShared[0]}` : '#/inbox';
+  }
 }
 
 start().catch(errorToast);

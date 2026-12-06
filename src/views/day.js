@@ -150,6 +150,7 @@ export async function dayView(key, params) {
   }
 
   let raf = 0;
+  let lastRetry = 0;
   function frame(now) {
     raf = requestAnimationFrame(frame);
     if (st.mode === 'none') return;
@@ -165,7 +166,12 @@ export async function dayView(key, params) {
       scrubber?.setPlayhead(st.start + t);
     } else if (st.mode === 'video') {
       const ready = video.readyState >= 2;
-      if (ready && st.playing && video.currentTime >= st.start + 1) video.currentTime = st.start;
+      if (ready && st.playing && (video.currentTime >= st.start + 1 || video.ended)) video.currentTime = st.start;
+      // Keep trying: if the browser paused the video (end of file, interrupted play()), start it again.
+      if (ready && st.playing && video.paused && !video.seeking && now - lastRetry > 300) {
+        lastRetry = now;
+        video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+      }
       if (ready && st.playing) loopProg = Math.max(0, Math.min(1, video.currentTime - st.start));
       scrubber?.setPlayhead(st.playing ? video.currentTime : null);
       const quick = (seeking || scrubber?.dragging) && scrubber?.frameAt(st.start);
@@ -339,10 +345,17 @@ export async function dayView(key, params) {
   function loopMatches() {
     return loop && loop.blob === st.videoBlob && Math.abs(loop.start - st.start) < 1e-3;
   }
+  let loopTimer = 0;
   function ensureLoop() {
     if (st.mode !== 'video' || !st.videoBlob || loopMatches()) return;
     dropLoop();
     const token = loopToken;
+    // short wait so quick taps on the fine-tune buttons don't each decode a loop
+    clearTimeout(loopTimer);
+    loopTimer = setTimeout(() => buildLoopNow(token), 250);
+  }
+  function buildLoopNow(token) {
+    if (token !== loopToken) return;
     const blob = st.videoBlob, start = st.start;
     buildLoop(blob, start, { len: Math.max(0.1, Math.min(1, st.duration - start)), isCancelled: () => token !== loopToken })
       .then((l) => {
@@ -494,10 +507,16 @@ export async function dayView(key, params) {
     st.userMoved = true;
     st.start = Math.max(0, Math.min(Math.max(0, st.duration - 1), t));
     setDirty(true);
-    if (st.playing) stopPlay();
     scrubber?.setStart(st.start);
     updateStartLabel();
-    requestSeek(st.start);
+    // Keep looping: restart playback from the new position instead of stopping.
+    if (st.playing) {
+      loopPlayer?.stop();
+      loopPlayer = null;
+      startPlay();
+    } else {
+      requestSeek(st.start);
+    }
   }
 
   // Track next waiting day so the primary Save button is explicit about where it jumps
@@ -550,7 +569,10 @@ export async function dayView(key, params) {
       const stepBtn = (d, lbl) => h('button', {
         class: 'btn small sand',
         disabled: st.isCut,
-        onclick: () => seekTo(st.start + d),
+        onclick: () => {
+          seekTo(st.start + d);
+          if (!st.playing) startPlay(); // fine-tuning always previews the new second
+        },
       }, lbl);
 
       const scrubCard = st.isCut

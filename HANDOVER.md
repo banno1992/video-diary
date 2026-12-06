@@ -83,3 +83,12 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 - `src/jobs.js` *(new)*: a one-at-a-time queue. `enqueue({ key, label, thumb, run })`, `isPending(key)`, `pendingDays()`. Shows a progress strip above the bottom nav, adds `body.jobs-active` (lifts toasts and `.sheet-fab`), fires `vd-jobs` events (`queued` / `done` / `failed`), and warns before closing the app mid-save.
 - `src/views/day.js` `save()`: thumbnail and framing are captured straight away; cutting the clip / preparing photos runs in the background job, which calls `P.setDay` when finished. **Save** now returns to the calendar; **Save & next** moves on immediately. The unsaved-changes guard calls `save({ navigate: false })`. Opening a day that is still saving shows a short "Saving…" card that reopens the day by itself.
 - `src/views/calendar.js`: cells have `data-key`; a pending day shows its thumbnail with a small spinner (`.cell.saving`), updated in place on `vd-jobs`.
+
+## 7. Share progress (Claude, 6 Dec 2026)
+
+- `public/sw.js`: the share-target POST now redirects straight away to `./?shared=<id>#/inbox`, and the upload is read in `event.waitUntil(receiveShare(req, id))`. Bytes are counted through a `TransformStream`; status goes to IndexedDB `kv` key `share:<id>` and is broadcast to pages as `share-progress` / `share-done` / `share-failed`. Cache name bumped to `video-diary-v3`.
+- `src/main.js`: `start()` routes first, then `handleShare()` shows a "Receiving from Google Photos" progress dialog (`waitForShare`) before `receiveShared()` adds the files. The old `?shared=1` link still works.
+
+## 8. Fine-tune keeps looping (Claude, 6 Dec 2026)
+
+- `src/views/day.js`: `seekTo()` no longer stops playback; if playing it restarts from the new start. The fine-tune buttons also start playback when paused. `ensureLoop()` waits 250 ms so quick taps don't each decode a loop. While the in-memory loop is being built, `frame()` restarts the `<video>` element if the browser paused it (end of file or an interrupted `play()`).
