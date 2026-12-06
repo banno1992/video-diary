@@ -10,6 +10,7 @@ import { icon } from '../icons.js';
 import { addDays, diffDays, fromKey, monthName, todayKey } from '../dates.js';
 import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, ensureFont, kenBurnsZoom, photoAt } from '../compose.js';
 import { createScrubber } from '../scrubber.js';
+import { buildLoop, startLoopAudio } from '../loopcache.js';
 import { suggestSecond } from '../suggest.js';
 import { thumbTile, importWithProgress, dayLabel, usedSourceIds } from './inbox.js';
 
@@ -135,20 +136,33 @@ export async function dayView(key, params) {
   function frame(now) {
     raf = requestAnimationFrame(frame);
     if (st.mode === 'none') return;
-    drawEmpty(ctx, PW, PH);
     let loopProg = 0;
-    if (st.mode === 'video') {
+    if (st.mode === 'video' && st.playing && loopPlayer && loop) {
+      // Seamless loop from memory: no seeking, no black frames.
+      const t = loopPlayer.position();
+      const bmp = loop.frameAt(t);
+      if (!bmp) return;
+      drawEmpty(ctx, PW, PH);
+      drawSource(ctx, bmp, bmp.width, bmp.height, PW, PH, st.view);
+      loopProg = t / loop.len;
+      scrubber?.setPlayhead(st.start + t);
+    } else if (st.mode === 'video') {
       const ready = video.readyState >= 2;
       if (ready && st.playing && video.currentTime >= st.start + 1) video.currentTime = st.start;
       if (ready && st.playing) loopProg = Math.max(0, Math.min(1, video.currentTime - st.start));
       scrubber?.setPlayhead(st.playing ? video.currentTime : null);
       const quick = (seeking || scrubber?.dragging) && scrubber?.frameAt(st.start);
       if (quick && (!ready || Math.abs(video.currentTime - st.start) > 0.04)) {
+        drawEmpty(ctx, PW, PH);
         drawSource(ctx, quick, quick.width, quick.height, PW, PH, st.view);
-      } else if (ready) {
+      } else if (ready && !video.seeking) {
+        drawEmpty(ctx, PW, PH);
         drawSource(ctx, video, video.videoWidth, video.videoHeight, PW, PH, st.view);
+      } else {
+        return; // keep the last picture on screen rather than flashing black
       }
     } else if (st.mode === 'photos' && st.photos.length) {
+      drawEmpty(ctx, PW, PH);
       if (st.playing) {
         const t = ((now - st.playStart) / 1000) % 1;
         loopProg = t;
@@ -294,9 +308,44 @@ export async function dayView(key, params) {
     playOverlay.classList.toggle('hidden-play', st.playing);
     previewHint.textContent = `Tap preview to ${st.playing ? 'pause' : 'play'} · Drag to frame`;
   }
+  // ---------- the chosen second, decoded into memory ----------
+  let loop = null;
+  let loopPlayer = null;
+  let loopToken = 0;
+  function dropLoop() {
+    loopToken++;
+    loopPlayer?.stop();
+    loopPlayer = null;
+    loop?.dispose();
+    loop = null;
+  }
+  function loopMatches() {
+    return loop && loop.blob === st.videoBlob && Math.abs(loop.start - st.start) < 1e-3;
+  }
+  function ensureLoop() {
+    if (st.mode !== 'video' || !st.videoBlob || loopMatches()) return;
+    dropLoop();
+    const token = loopToken;
+    const blob = st.videoBlob, start = st.start;
+    buildLoop(blob, start, { len: Math.max(0.1, Math.min(1, st.duration - start)), isCancelled: () => token !== loopToken })
+      .then((l) => {
+        if (token !== loopToken) return l.dispose();
+        loop = l;
+        if (st.playing && st.mode === 'video') playFromLoop();
+      })
+      .catch((err) => { if (err.message !== 'cancelled') console.warn('Loop cache failed', err); });
+  }
+  function playFromLoop() {
+    video.pause();
+    loopPlayer?.stop();
+    loopPlayer = startLoopAudio(loop, !st.audio);
+  }
+
   function stopPlay() {
     st.playing = false;
     video.pause();
+    loopPlayer?.stop();
+    loopPlayer = null;
     syncPlayVisual();
   }
   function startPlay() {
@@ -304,9 +353,15 @@ export async function dayView(key, params) {
     st.playing = true;
     st.playStart = performance.now();
     if (st.mode === 'video') {
-      video.currentTime = st.start;
-      video.muted = !st.audio;
-      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+      if (loopMatches()) {
+        playFromLoop();
+      } else {
+        // Play the video itself while the seamless loop is being prepared.
+        ensureLoop();
+        video.currentTime = st.start;
+        video.muted = !st.audio;
+        video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+      }
     }
     syncPlayVisual();
   }
@@ -318,6 +373,7 @@ export async function dayView(key, params) {
   // ---------- loading sources ----------
   async function loadVideo(blob, { sourceId = null, isCut = false, start = 0, view = DEFAULT_VIEW, audio = true, suggest = false } = {}) {
     stopPlay();
+    dropLoop();
     scrubber?.dispose();
     scrubber = null;
     st.mode = 'video';
@@ -514,6 +570,7 @@ export async function dayView(key, params) {
         onchange: (on) => {
           st.audio = on;
           video.muted = !st.audio;
+          loopPlayer?.setMuted(!st.audio);
           setDirty(true);
         },
       });
@@ -660,7 +717,7 @@ export async function dayView(key, params) {
         }
         entry = {
           kind: 'clip',
-          clip: { mediaId, view: st.view, audio: st.audio, sourceId: st.sourceId, start: st.start },
+          clip: { mediaId, view: st.view, audio: st.audio, sourceId: st.sourceId, start: st.isCut ? (existing?.clip?.start ?? 0) : st.start },
           thumb: await thumbFrom(video, video.videoWidth, video.videoHeight, st.view),
         };
       } else if (st.mode === 'photos') {
@@ -807,7 +864,7 @@ export async function dayView(key, params) {
   if (existing?.clip) {
     try {
       const blob = await S.assetBlob(existing.clip.mediaId);
-      await loadVideo(blob, { isCut: true, sourceId: existing.clip.sourceId, start: existing.clip.start, view: existing.clip.view, audio: existing.clip.audio !== false });
+      await loadVideo(blob, { isCut: true, sourceId: existing.clip.sourceId, start: 0, view: existing.clip.view, audio: existing.clip.audio !== false });
     } catch (err) { errorToast(err); }
   } else if (existing?.photos) {
     try {
@@ -897,6 +954,8 @@ export async function dayView(key, params) {
     el,
     cleanup: () => {
       appState.beforeRoute = null;
+      stopPlay();
+      dropLoop();
       scrubber?.dispose();
       cancelAnimationFrame(raf);
       video.pause();
