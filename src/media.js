@@ -174,6 +174,44 @@ export async function extractMotionVideo(file) {
 
 // ---------- inbox ----------
 
+// A cheap "same file?" check: size plus a hash of the start and end of the file.
+// Sharing the same photo or video twice gives the same bytes, so the same value.
+async function fingerprint(file) {
+  const size = file.size;
+  const head = await file.slice(0, 256 * 1024).arrayBuffer();
+  const tail = size > 320 * 1024 ? await file.slice(size - 64 * 1024).arrayBuffer() : new ArrayBuffer(0);
+  const both = new Uint8Array(head.byteLength + tail.byteLength);
+  both.set(new Uint8Array(head), 0);
+  both.set(new Uint8Array(tail), head.byteLength);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', both));
+  return size + ':' + [...hash.subarray(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Fingerprints of everything already in the inbox (older items get one added).
+async function inboxFingerprints() {
+  const map = new Map();
+  for (const item of await db.values('inbox')) {
+    if (!item.fp && item.blob) {
+      item.fp = await fingerprint(item.blob).catch(() => null);
+      if (item.fp) await db.put('inbox', item.id, item);
+    }
+    if (item.fp) map.set(item.fp, item);
+  }
+  return map;
+}
+
+// One line for the toast after an import.
+export function importSummary(added) {
+  const ok = added.filter((a) => !a.error && !a.skipped);
+  const skipped = added.filter((a) => a.skipped);
+  const bad = added.filter((a) => a.error);
+  const parts = [];
+  if (ok.length) parts.push(`Added ${ok.length} item${ok.length === 1 ? '' : 's'}`);
+  if (skipped.length) parts.push(`${ok.length ? 'skipped' : 'Skipped'} ${skipped.length} already in your inbox`);
+  if (bad.length) parts.push(`${parts.length ? 'couldn\'t' : 'Couldn\'t'} read ${bad.length}: ${bad[0].error}`);
+  return { ok, skipped, bad, text: parts.join(', '), error: bad.length > 0 };
+}
+
 // Adds files to the inbox. Returns the new inbox items.
 export async function importFiles(files, { onProgress } = {}) {
   const added = [];
@@ -183,11 +221,20 @@ export async function importFiles(files, { onProgress } = {}) {
   // Photos first, so a Live Photo's video can borrow the photo's date.
   const queue = [...files].sort((a, b) => isVideo(a) - isVideo(b));
   const photoDates = new Map();
+  const known = await inboxFingerprints().catch(() => new Map());
   let i = 0;
   while (queue.length) {
     let file = queue.shift();
     onProgress?.(i++, i + queue.length, file.name);
     try {
+      // Already in the inbox (or twice in this batch)? Skip it.
+      const fp = await fingerprint(file).catch(() => null);
+      const dupe = fp && known.get(fp);
+      if (dupe) {
+        if (!isVideo(file)) photoDates.set(base(file.name), new Date(dupe.takenAt));
+        added.push({ skipped: true, id: dupe.id, name: file.name, dayKey: dupe.dayKey });
+        continue;
+      }
       const video = isVideo(file);
       const live = !!file.isMotion || (video && photoNames.has(base(file.name)));
       let date = file.takenAtHint ? new Date(file.takenAtHint) : null;
@@ -221,8 +268,10 @@ export async function importFiles(files, { onProgress } = {}) {
         duration: info.duration || 0,
         thumb: info.thumb,
         blob: file,
+        fp,
         addedAt: Date.now(),
       };
+      if (fp) known.set(fp, item);
       await db.put('inbox', item.id, item);
       added.push(item);
     } catch (err) {

@@ -248,12 +248,11 @@ async function receiveShared() {
     const added = await M.takeSharedFiles({
       onProgress: (i, n, name) => prog.update(n ? i / n : 1, name ? `Reading ${name}` : ''),
     });
-    const ok = added.filter((a) => !a.error);
-    const bad = added.filter((a) => a.error);
-    if (ok.length) toast(`Added ${ok.length} item${ok.length === 1 ? '' : 's'} to your inbox`);
-    if (bad.length) toast(`Couldn't read ${bad.length}: ${bad[0].error}`, { error: true, ms: 7000 });
+    const sum = M.importSummary(added);
+    if (sum.text) toast(sum.text, sum.error ? { error: true, ms: 7000 } : {});
     await appState.refreshInboxCount();
-    return ok;
+    // Skipped duplicates still count for jumping to their day.
+    return [...sum.ok, ...sum.skipped];
   } finally {
     prog.close();
   }

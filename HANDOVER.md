@@ -97,3 +97,8 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 
 - `src/media.js`: `readablePhoto()` checks a photo's first bytes (`sniffImageType`) instead of trusting its name. Google Photos can hand over a JPEG still named `IMG_xxxx.HEIC`; that used to go to the HEIC decoder and fail with "HEIF image not found". Only real HEIF data is converted now; other files just get their true type and extension.
 - `src/main.js` `handleShare()`: if the app is already on the target screen (usually the inbox, which opens while files arrive), it calls `route()` so the list redraws with the new items.
+
+## 10. Skip duplicate imports (Claude, 6 Dec 2026)
+
+- `src/media.js`: each imported file gets a fingerprint (`fingerprint()`: size + SHA-256 of the first 256 KB and last 64 KB), saved on the inbox item as `fp`. `importFiles()` skips a file whose fingerprint is already in the inbox or earlier in the same batch, and returns `{ skipped: true, id, dayKey }` for it. Older inbox items get a fingerprint the next time anything is imported.
+- `importSummary(added)` builds the one toast line (added / skipped / couldn't read) used by `views/inbox.js` and `main.js`. After a share, skipped items still count when deciding which day to open.
