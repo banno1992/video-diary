@@ -7,6 +7,7 @@ import { GOOGLE_CLIENT_ID } from '../config.js';
 import { h, fill, toast, confirmDialog, fmtBytes, toggleSwitch } from '../ui.js';
 import { icon } from '../icons.js';
 import { usedSourceIds } from './inbox.js';
+import { addDays, diffDays, fromKey, toKey, monthName } from '../dates.js';
 
 export async function settingsView() {
   const project = P.get();
@@ -44,8 +45,39 @@ export async function settingsView() {
     const last = S.lastSync();
 
     const titleInput = h('input', { type: 'text', class: 'pill-input', value: s.title || 'Video Diary', placeholder: 'Video Diary' });
-    const start = h('input', { type: 'date', class: 'pill-input', value: s.startDate || '' });
-    const len = h('input', { type: 'number', class: 'pill-input', min: 1, max: 1000, value: s.length });
+    // The diary runs from the start date to the end date (stored as a length in
+    // days). It can be extended at any time, e.g. to carry on past the first year.
+    const longDay = (k) => { const d = fromKey(k); return `${d.getDate()} ${monthName(d.getMonth(), true)} ${d.getFullYear()}`; };
+    const endOf = (startKey, length) => addDays(startKey, length - 1);
+    const start = h('input', {
+      type: 'date', class: 'pill-input', value: s.startDate || '',
+      onchange: () => { if (start.value && end.value < start.value) end.value = endOf(start.value, 365); updateSpan(); },
+    });
+    const end = h('input', {
+      type: 'date', class: 'pill-input',
+      value: s.startDate ? endOf(s.startDate, s.length || 365) : '',
+      onchange: () => updateSpan(),
+    });
+    const spanNote = h('p', { class: 'muted small' });
+    const newLength = () => (start.value && end.value ? diffDays(start.value, end.value) + 1 : 0);
+    function updateSpan() {
+      const n = newLength();
+      if (!start.value || !end.value) { spanNote.textContent = ''; return; }
+      if (n < 1) { spanNote.textContent = 'The end date must be after the start date.'; return; }
+      const years = n / 365.25;
+      spanNote.textContent = `${longDay(start.value)} – ${longDay(end.value)} · ${n} days` +
+        (years >= 0.95 ? ` (about ${years.toFixed(years % 1 < 0.05 || years % 1 > 0.95 ? 0 : 1)} year${Math.round(years) === 1 ? '' : 's'})` : '');
+    }
+    const extendBtn = (label, fn) => h('button', {
+      class: 'preset-pill',
+      onclick: () => {
+        if (!end.value) return;
+        end.value = fn(end.value);
+        updateSpan();
+      },
+    }, label);
+    const addMonths = (k, m) => { const d = fromKey(k); return toKey(new Date(d.getFullYear(), d.getMonth() + m, d.getDate(), 12)); };
+    updateSpan();
     const kbVal = h('strong', {}, `${Math.round(s.kenBurns * 100)}%`);
     const kbSlider = h('input', {
       type: 'range', min: 0, max: 0.25, step: 0.01, value: s.kenBurns, class: 'slider',
@@ -87,7 +119,14 @@ export async function settingsView() {
         h('label', { class: 'field' }, h('span', {}, 'Diary title'), titleInput),
         h('div', { class: 'grid-2' },
           h('label', { class: 'field' }, h('span', {}, 'Start date'), start),
-          h('label', { class: 'field' }, h('span', {}, 'Days'), len),
+          h('label', { class: 'field' }, h('span', {}, 'End date'), end),
+        ),
+        spanNote,
+        h('div', { class: 'chips' },
+          h('span', { class: 'small muted' }, 'Extend by'),
+          extendBtn('+1 month', (k) => addMonths(k, 1)),
+          extendBtn('+6 months', (k) => addMonths(k, 6)),
+          extendBtn('+1 year', (k) => addMonths(k, 12)),
         ),
         h('div', { class: 'stack-xs', style: { paddingTop: '4px' } },
           h('div', { class: 'row between' },
@@ -100,10 +139,22 @@ export async function settingsView() {
           class: 'btn primary',
           onclick: async () => {
             if (!start.value) return toast('Pick a start date');
+            const length = newLength();
+            if (length < 1) return toast('The end date must be after the start date');
+            if (length > 3660) return toast('That\'s more than 10 years. Pick an earlier end date');
+            // Warn before hiding days that already have a moment saved.
+            const lastKey = endOf(start.value, length);
+            const outside = Object.entries(P.get().days)
+              .filter(([k, d]) => !d.deleted && (k < start.value || k > lastKey)).length;
+            if (outside && !(await confirmDialog(
+              `${outside} saved day${outside === 1 ? ' is' : 's are'} outside these dates and won't show in the calendar or exports. ${outside === 1 ? 'It isn\'t' : 'They aren\'t'} deleted, and will come back if you widen the dates again.`,
+              'Save anyway',
+              { title: 'Some days would be hidden' },
+            ))) return;
             await P.updateSettings({
               title: titleInput.value.trim() || 'Video Diary',
               startDate: start.value,
-              length: Math.max(1, Number(len.value) || 365),
+              length,
             });
             toast('Diary settings saved ✓');
           },

@@ -160,3 +160,8 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 
 - `src/compose.js`: `kenBurnsZoom(view, motion, amount, t, count = 1)` divides the zoom amount by `count`, the number of photos in the day. Before, each photo did the full zoom (default 8%) in its 1/n s slice, so 4 photos zoomed 4× faster than 1. Now 4 photos each zoom 2%, which keeps the same speed as a single photo across the second.
 - Every caller passes the count: `render.js` (`drawPhotosFrame`), `ae.js` (keyframes), `views/day.js` (editor preview) and `views/watch.js`. Any new caller must pass it too.
+
+## 19. Diary end date in Settings (Claude, 7 Dec 2026)
+
+- `src/views/settings.js`: "Your diary" now has **Start date** and **End date** pickers instead of a raw "Days" number. Below them is a summary line ("7 Feb 2026 – 6 Feb 2027 · 365 days (about 1 year)") and **Extend by +1 month / +6 months / +1 year** buttons, which move the end date. The data model is unchanged: the end date is saved as `settings.length = diffDays(start, end) + 1`, capped at 3660 days (10 years).
+- Saving asks first if any saved days would fall outside the new dates. Those days are not deleted; they are only hidden from the calendar and exports until the dates are widened again.
