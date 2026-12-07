@@ -135,3 +135,12 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 ## 14. Unused clips from the neighbouring days in the day editor (Claude, 7 Dec 2026)
 
 - `src/views/day.js`: `nearbySection(items, used, isSel)` adds an "Unused from <day before> & <day after>" row below "From <day>" in `renderCandidates()`. It shows inbox items dated one day either side that no saved day uses yet (or that are selected in the editor), each labelled with its own date (`badgeText`). Tapping a tile uses it for this day through `pickInboxItem()`, the same as any other candidate. The section is hidden when both neighbouring days have nothing unused. "Other days (N)" is unchanged.
+
+## 15. Watch the film in the app (Claude, 7 Dec 2026)
+
+- `src/render.js`: `renderMp4({ preview: true })` renders at half size (540×960 for the default 1080×1920) with `QUALITY_MEDIUM`, always into memory.
+- `src/views/export.js`: the main button is now **"Watch N in the app"** (`watchNow()`). It renders a preview and shows it in a player card (`.export-player`) directly below the button, playing straight away. **"Render & save N MP4"** (`renderNow()`, unchanged) is the secondary button.
+  - The preview lives in a module-level `preview` object (`{ url, from, to, size }`, made with `URL.createObjectURL`, not `objectUrl()`, so it survives tab switches).
+  - `P.onChange(clearPreview)` frees it as soon as anything in the project changes. Being memory-only, it is also gone when the app closes. Nothing is downloaded or saved.
+  - Pressing Watch again for the same range just replays it.
+  - `exportView` now returns `{ el, cleanup }`.

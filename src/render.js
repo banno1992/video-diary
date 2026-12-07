@@ -1,7 +1,7 @@
 // Renders the diary to an MP4 in the browser using WebCodecs (Mediabunny).
 import {
   Input, Output, BlobSource, BufferTarget, StreamTarget, Mp4OutputFormat, ALL_FORMATS,
-  CanvasSink, AudioBufferSink, CanvasSource, AudioBufferSource, QUALITY_HIGH,
+  CanvasSink, AudioBufferSink, CanvasSource, AudioBufferSource, QUALITY_HIGH, QUALITY_MEDIUM,
   canEncodeAudio, canEncodeVideo,
 } from 'mediabunny';
 import { rangeKeys, diffDays } from './dates.js';
@@ -87,12 +87,17 @@ export async function pickSaveFile(name) {
 
 /**
  * Render days [from..to] to MP4.
- * opts: project, from, to, getBlob(id), onProgress(done,total,eta), signal, writable
+ * opts: project, from, to, getBlob(id), onProgress(done,total,eta), signal, writable,
+ *       preview (half size, lighter quality: for watching in the app)
  * Returns a Blob, or null when it streamed to a file.
  */
-export async function renderMp4({ project, from, to, getBlob, onProgress, signal, writable }) {
+export async function renderMp4({ project, from, to, getBlob, onProgress, signal, writable, preview = false }) {
   const { settings, overlay, days } = project;
-  const W = settings.width, H = settings.height, fps = settings.fps;
+  const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+  const W = preview ? even(settings.width / 2) : settings.width;
+  const H = preview ? even(settings.height / 2) : settings.height;
+  const fps = settings.fps;
+  const quality = preview ? QUALITY_MEDIUM : QUALITY_HIGH;
   const keys = rangeKeys(from, diffDays(from, to) + 1).filter(
     (k) => !settings.skipEmpty || (days[k] && !days[k].deleted),
   );
@@ -112,11 +117,11 @@ export async function renderMp4({ project, from, to, getBlob, onProgress, signal
     format: new Mp4OutputFormat({ fastStart: writable ? false : 'in-memory' }),
     target,
   });
-  const videoSource = new CanvasSource(canvas, { codec: 'avc', quality: QUALITY_HIGH, keyFrameInterval: 1 });
+  const videoSource = new CanvasSource(canvas, { codec: 'avc', quality, keyFrameInterval: 1 });
   output.addVideoTrack(videoSource, { frameRate: fps });
   let audioSource = null;
   if (audioCodec) {
-    audioSource = new AudioBufferSource({ codec: audioCodec, quality: QUALITY_HIGH });
+    audioSource = new AudioBufferSource({ codec: audioCodec, quality });
     output.addAudioTrack(audioSource);
   }
   await output.start();

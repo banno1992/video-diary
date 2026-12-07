@@ -7,7 +7,7 @@ import { renderMp4, pickSaveFile } from '../render.js';
 import { buildAeScript, postScriptName } from '../ae.js';
 import { h, fill, toast, errorToast, progressDialog, fmtTime, fmtBytes, downloadBlob, objectUrl, toggleSwitch } from '../ui.js';
 import { icon } from '../icons.js';
-import { rangeKeys, diffDays, addDays, todayKey, fromKey, toKey } from '../dates.js';
+import { rangeKeys, diffDays, addDays, todayKey, fromKey, toKey, monthName } from '../dates.js';
 
 function slugify(title) {
   return (title || 'video-diary').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'video-diary';
@@ -18,6 +18,20 @@ function clampDate(d, min, max) {
   if (d > max) return max;
   return d;
 }
+
+const dayShort = (key) => { const d = fromKey(key); return `${d.getDate()} ${monthName(d.getMonth(), true)}`; };
+
+// ---------- watch in the app ----------
+// A lighter, half-size render kept only in memory. It is thrown away as soon
+// as anything in the diary changes, and when the app is closed. Never saved.
+let preview = null; // { url, from, to, size }
+function clearPreview() {
+  if (!preview) return;
+  URL.revokeObjectURL(preview.url);
+  preview = null;
+  window.dispatchEvent(new Event('vd-preview-cleared'));
+}
+P.onChange(clearPreview);
 
 export async function exportView() {
   const project = P.get();
@@ -64,7 +78,9 @@ export async function exportView() {
   const durationBadge = h('span', { class: 'muted small' }, '');
   const syncWarning = h('p', { class: 'warn-note small', hidden: true });
   const renderBtnLabel = h('span', {}, 'Render MP4');
+  const watchBtnLabel = h('span', {}, 'Watch in the app');
   const result = h('div', { class: 'export-result' });
+  const player = h('div', { class: 'export-player' });
   const aeBody = h('div');
   const aeChevron = icon('chevDown', 16);
 
@@ -97,7 +113,8 @@ export async function exportView() {
     heroSub.textContent = `${s.width}×${s.height} vertical · ${s.fps} fps · ${fmtTime(secs)} output`;
     rangeSummaryBadge.textContent = `${filled} of ${keys.length} days`;
     durationBadge.textContent = `${fmtTime(secs)} total`;
-    renderBtnLabel.textContent = secs > 0 ? `Render ${fmtTime(secs)} MP4` : 'Render MP4';
+    renderBtnLabel.textContent = secs > 0 ? `Render & save ${fmtTime(secs)} MP4` : 'Render & save MP4';
+    watchBtnLabel.textContent = secs > 0 ? `Watch ${fmtTime(secs)} in the app` : 'Watch in the app';
 
     if (notBacked > 0 && G.isConfigured() && !G.isSignedIn()) {
       syncWarning.hidden = false;
@@ -117,6 +134,54 @@ export async function exportView() {
     ariaLabel: 'Skip empty days',
     onchange: async (on) => { await P.updateSettings({ skipEmpty: on }); refresh(); },
   });
+
+  function showPlayer({ autoplay = false } = {}) {
+    if (!preview) return player.replaceChildren();
+    const [a, b] = range();
+    const same = preview.from === a && preview.to === b;
+    const video = h('video', { class: 'result-video', controls: true, playsInline: true, src: preview.url });
+    if (autoplay) video.autoplay = true;
+    fill(player,
+      h('div', { class: 'card stack-sm player-card' },
+        h('div', { class: 'row between' },
+          h('strong', { class: 'small' }, `Preview · ${dayShort(preview.from)} – ${dayShort(preview.to)}`),
+          h('button', { class: 'link-btn muted', onclick: () => { clearPreview(); } }, icon('close', 13), h('span', {}, 'Close')),
+        ),
+        video,
+        h('p', { class: 'muted small' },
+          !same && 'This is the range you watched last, not the one picked above. ',
+          'Half-size preview, not saved anywhere. It clears itself when the diary changes or the app is closed.'),
+      ),
+    );
+    if (autoplay) player.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  const onCleared = () => player.replaceChildren();
+  window.addEventListener('vd-preview-cleared', onCleared);
+
+  async function watchNow() {
+    const [a, b] = range();
+    if (preview && preview.from === a && preview.to === b) return showPlayer({ autoplay: true });
+    clearPreview();
+    const prog = progressDialog('Preparing your preview', { cancellable: true, withPreview: true });
+    const wake = await navigator.wakeLock?.request('screen').catch(() => null);
+    try {
+      const blob = await renderMp4({
+        project, from: a, to: b, getBlob: S.assetBlob, signal: prog.signal, preview: true,
+        onProgress: (done, total, eta, frameCanvas) => {
+          prog.update(done / total, `Day ${done} of ${total} · ~${fmtTime(eta)} left`, frameCanvas);
+        },
+      });
+      prog.close();
+      preview = { url: URL.createObjectURL(blob), from: a, to: b, size: blob.size };
+      showPlayer({ autoplay: true });
+    } catch (err) {
+      prog.close();
+      if (err.name === 'AbortError') toast('Preview cancelled');
+      else errorToast(err);
+    } finally {
+      wake?.release?.();
+    }
+  }
 
   async function renderNow() {
     const [a, b] = range();
@@ -203,8 +268,9 @@ export async function exportView() {
   renderPresets();
   refresh();
   renderAe();
+  showPlayer();
 
-  return h('div', { class: 'export narrow stack' },
+  const el = h('div', { class: 'export narrow stack' },
     presetHost,
     h('section', { class: 'card list-card' },
       h('div', { class: 'list-row' },
@@ -225,7 +291,9 @@ export async function exportView() {
       ),
     ),
     syncWarning,
-    h('button', { class: 'btn primary full lg', onclick: renderNow }, icon('play', 15), renderBtnLabel),
+    h('button', { class: 'btn primary full lg', onclick: watchNow }, icon('play', 15), watchBtnLabel),
+    player,
+    h('button', { class: 'btn sand full', onclick: renderNow }, icon('download', 15), renderBtnLabel),
     h('p', { class: 'muted small center' }, 'Tip: try "Last 7 days" first to check pacing & date styling. Desktop Chrome streams long exports straight to disk.'),
     result,
     h('section', { class: 'card accordion-card' },
@@ -246,4 +314,5 @@ export async function exportView() {
       aeBody,
     ),
   );
+  return { el, cleanup: () => window.removeEventListener('vd-preview-cleared', onCleared) };
 }
