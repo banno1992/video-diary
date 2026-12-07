@@ -107,8 +107,7 @@ export async function dayView(key, params) {
     playOverlay,
     h('div', { class: 'preview-loop-bar' }, loopFill),
   );
-  const previewHint = h('p', { class: 'muted small center' }, 'Tap preview to play · Drag to frame');
-  const previewWrap = h('div', { class: 'preview-wrap' }, previewFrame, previewHint);
+  const previewWrap = h('div', { class: 'preview-wrap' }, previewFrame);
 
   const video = h('video', { playsInline: true, muted: true, preload: 'auto', class: 'hidden-video' });
   video.setAttribute('playsinline', '');
@@ -392,7 +391,6 @@ export async function dayView(key, params) {
   // ---------- playback ----------
   function syncPlayVisual() {
     playOverlay.classList.toggle('hidden-play', st.playing);
-    previewHint.textContent = `Tap preview to ${st.playing ? 'pause' : 'play'} · Drag to frame`;
   }
   // ---------- the chosen second, decoded into memory ----------
   let loop = null;
@@ -605,6 +603,8 @@ export async function dayView(key, params) {
     syncPlayVisual();
     syncZoomSlider();
 
+    // Phones pinch the preview to zoom, so the slider is only for mouse users.
+    const touch = matchMedia('(pointer: coarse)').matches;
     const zoomBlock = h('div', { class: 'zoom-block' },
       h('div', { class: 'row between' },
         h('span', { class: 'small muted' }, 'Zoom ', zoomVal),
@@ -614,9 +614,9 @@ export async function dayView(key, params) {
             setView({ ...DEFAULT_VIEW });
             toast('Framing reset');
           },
-        }, icon('reset', 13), h('span', {}, 'Reset')),
+        }, icon('reset', 13), h('span', {}, touch ? 'Reset framing' : 'Reset')),
       ),
-      zoomSlider,
+      !touch && zoomSlider,
     );
 
     if (st.mode === 'video') {
@@ -682,7 +682,7 @@ export async function dayView(key, params) {
         zoomBlock,
       );
 
-      fill(controls, scrubCard, optionsCard, saveRow());
+      fill(controls, saveRow(), scrubCard, optionsCard, clearRow());
     } else if (st.mode === 'photos') {
       const p = st.photos[st.active];
       const photoCard = h('div', { class: 'card stack-sm' },
@@ -755,7 +755,7 @@ export async function dayView(key, params) {
       );
 
       const optionsCard = h('div', { class: 'card stack-sm' }, zoomBlock);
-      fill(controls, photoCard, optionsCard, saveRow());
+      fill(controls, saveRow(), photoCard, optionsCard, clearRow());
     }
   }
 
@@ -779,7 +779,11 @@ export async function dayView(key, params) {
         }, h('span', {}, nextLbl), nextWaitingKey ? icon('chevRight', 16) : null),
         h('button', { class: 'btn sand', onclick: () => save() }, 'Save'),
       ),
-      existing && h('button', { class: 'link-btn danger-text', onclick: clearCurrentDay }, icon('trash', 13), h('span', {}, 'Clear this day')),
+    );
+  }
+  function clearRow() {
+    return existing && h('div', { class: 'row center' },
+      h('button', { class: 'link-btn danger-text', onclick: clearCurrentDay }, icon('trash', 13), h('span', {}, 'Clear this day')),
     );
   }
 

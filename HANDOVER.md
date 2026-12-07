@@ -148,3 +148,10 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 ## 16. Preview player without side bars (Claude, 7 Dec 2026)
 
 - `src/views/export.js` / `src/styles.css`: the preview `<video>` box now has the film's exact shape. It gets an inline `aspect-ratio` of settings width / height, a width of `min(100%, 360px, 70vh × 9/16)`, `height: auto` and `object-fit: cover`. Previously, width 100% combined with `max-height: 70vh` gave a box wider than the video, which showed as thin black bars down both sides.
+
+## 17. Day editor layout tidy-up (Claude, 7 Dec 2026)
+
+- `src/views/day.js`:
+  - The save buttons ("Save & next" / "Save & finish" plus "Save", from `saveRow()`) now sit directly under the preview, above the scrubber and photo cards. "Clear this day" moved to its own `clearRow()` at the bottom.
+  - The "Tap preview to play · Drag to frame" hint under the preview is gone (`previewHint` removed).
+  - On touch screens (`pointer: coarse`), the zoom slider is hidden, because pinching the preview zooms. The zoom value and a "Reset framing" link stay. Mouse users still get the slider.
