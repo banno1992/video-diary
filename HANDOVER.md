@@ -174,3 +174,15 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - `dateFromOwnName()` reads `YYYYMMDD` / `YYYY-MM-DD` plus an optional sequence number (`_02`, ` (2)`). The sequence number is stored as minutes past 12:00, so numbered files from one day keep their order.
   - Every inbox item now records `dateFrom`: `'name'`, `'metadata'`, `'photo'` (the date of the photo a Live/Motion video came from) or `'file'` (last-modified time).
 - Inbox day groups and the day editor's "From <day>" row now list that day's items oldest first (by `takenAt`), so `_01` comes before `_02`.
+
+## 21. Auto-fill empty days (Claude, 7 Dec 2026)
+
+- **`src/autofill.js` (new):**
+  - `planAutofill({ onlyIds })` looks at waiting (unused) inbox items whose day is inside the diary range, not filled and not already saving. For each such day it plans either:
+    - `clip`: the day's first plain video (Live/Motion videos are only used if there is nothing else), or
+    - `photos`: up to 4 photos, oldest first.
+  - `runAutofill(plan)` queues each day on the background save queue (`jobs.js`), the same as pressing Save in the day editor. A clip job waits for `momentsFor()` (best moment; 0 if none), runs `cutClip`, `addMedia` and `setDay` (`view: DEFAULT_VIEW`, `audio: true`, `start` = best moment), and takes its thumbnail from the saved filmstrip still nearest that moment. A photo job runs `preparePhoto` for each photo (`motion: 'in'`). Every job re-checks `P.getDay(key)` so it never overwrites a day filled by hand in the meantime.
+- **Settings › Import files named by date** (`views/settings.js`):
+  - New "Fill empty days automatically" switch, on by default and stored in `localStorage.autoFillNamed`. When on, the files just imported are auto-filled and the app opens the calendar, where the save strip and cell spinners show progress.
+  - New "Fill empty days from what's already in the inbox" link: it runs `planAutofill()` over the whole inbox after a confirm dialog. This is also how to finish a run that was cut short by closing the app, since the queue lives in memory.
+- Sharing from Google Photos and the inbox's own Add button do not auto-fill.

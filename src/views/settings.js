@@ -7,6 +7,7 @@ import { GOOGLE_CLIENT_ID } from '../config.js';
 import { h, fill, toast, confirmDialog, fmtBytes, toggleSwitch } from '../ui.js';
 import { icon } from '../icons.js';
 import { usedSourceIds, importWithProgress } from './inbox.js';
+import { planAutofill, runAutofill } from '../autofill.js';
 import { addDays, diffDays, fromKey, toKey, monthName } from '../dates.js';
 
 export async function settingsView() {
@@ -271,8 +272,38 @@ function namedImportCard() {
     if (!ok.length) return;
     const byName = ok.filter((i) => i.dateFrom === 'name').length;
     const other = ok.length - byName;
-    toast(`${byName} dated from file names${other ? `, ${other} from their own date` : ''}`, { ms: 5000 });
+    const dated = `${byName} dated from file names${other ? `, ${other} from their own date` : ''}`;
+    if (autoSwitch.getAttribute('aria-checked') === 'true') {
+      const n = await runAutofill(await planAutofill({ onlyIds: new Set(ok.map((i) => i.id)) }));
+      if (n) {
+        toast(`${dated}. Filling ${n} empty day${n === 1 ? '' : 's'} in the background…`, { ms: 6000 });
+        location.hash = '#/';
+        return;
+      }
+    }
+    toast(dated, { ms: 5000 });
     location.hash = '#/inbox';
+  };
+  const autoSwitch = toggleSwitch({
+    checked: localStorage.getItem('autoFillNamed') !== '0',
+    ariaLabel: 'Fill empty days automatically',
+    onchange: (on) => localStorage.setItem('autoFillNamed', on ? '1' : '0'),
+  });
+  const fillNow = async () => {
+    const plan = await planAutofill();
+    if (!plan.length) return toast('No empty days have anything waiting in the inbox');
+    const clips = plan.filter((p) => p.kind === 'clip').length;
+    if (!(await confirmDialog(
+      `Fill ${plan.length} empty day${plan.length === 1 ? '' : 's'} from your inbox? ` +
+      `${clips ? `${clips} get${clips === 1 ? 's' : ''} its video's best moment` : ''}${clips && plan.length - clips ? ', ' : ''}` +
+      `${plan.length - clips ? `${plan.length - clips} get${plan.length - clips === 1 ? 's' : ''} up to 4 photos` : ''}. ` +
+      'Days that already have a moment are left alone, and you can change any of them afterwards.',
+      `Fill ${plan.length}`,
+      { title: 'Fill empty days' },
+    ))) return;
+    const n = await runAutofill(plan);
+    toast(`Filling ${n} day${n === 1 ? '' : 's'} in the background…`, { ms: 5000 });
+    location.hash = '#/';
   };
   const filesInput = h('input', {
     type: 'file', multiple: true, accept: 'image/*,video/*', hidden: true,
@@ -291,10 +322,18 @@ function namedImportCard() {
       'The date comes from the file name first. If a name has no date, the photo or video\'s own date is used. ',
       'Numbered files from the same day stay in order, and anything already in your inbox is skipped.'),
     touch && h('p', { class: 'muted small' }, 'Tip: in the picker, open Drive from the menu to choose files straight from a Google Drive folder.'),
+    h('div', { class: 'list-row' },
+      h('div', {},
+        h('span', { class: 'small', style: { fontWeight: '600' } }, 'Fill empty days automatically'),
+        h('p', { class: 'muted small', style: { margin: '2px 0 0' } }, 'Videos are cut at their best moment; photo days get up to 4 photos. You can edit any day afterwards.'),
+      ),
+      autoSwitch,
+    ),
     h('div', { class: 'row wrap' },
       h('button', { class: 'btn sand', onclick: () => filesInput.click() }, icon('plus', 15), h('span', {}, 'Choose files')),
       !touch && h('button', { class: 'btn sand', onclick: () => folderInput.click() }, h('span', {}, 'Choose a folder')),
     ),
+    h('button', { class: 'link-btn', onclick: fillNow }, 'Fill empty days from what\'s already in the inbox'),
     filesInput,
     folderInput,
   );
