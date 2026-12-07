@@ -186,3 +186,7 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - New "Fill empty days automatically" switch, on by default and stored in `localStorage.autoFillNamed`. When on, the files just imported are auto-filled and the app opens the calendar, where the save strip and cell spinners show progress.
   - New "Fill empty days from what's already in the inbox" link: it runs `planAutofill()` over the whole inbox after a confirm dialog. This is also how to finish a run that was cut short by closing the app, since the queue lives in memory.
 - Sharing from Google Photos and the inbox's own Add button do not auto-fill.
+
+## 22. Named-file importer opens the Files picker on Android (Claude, 7 Dec 2026)
+
+- `src/views/settings.js` `namedImportCard()`: the "Choose files" input no longer has `accept="image/*,video/*"`. On Android, Chrome opens the Photos picker for a media-only `accept`, and that picker can't reach Google Drive. With no `accept`, the system Files picker opens instead, and Drive is in its menu. Non-media files are still filtered out by `MEDIA_RE` / MIME type. The inbox's own Add button keeps its `accept`, because the Photos picker suits it.

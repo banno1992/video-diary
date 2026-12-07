@@ -306,7 +306,10 @@ function namedImportCard() {
     location.hash = '#/';
   };
   const filesInput = h('input', {
-    type: 'file', multiple: true, accept: 'image/*,video/*', hidden: true,
+    // No `accept` filter on purpose: on Android an image/video-only filter opens the
+    // Photos picker, which can't reach Google Drive. Without it the Files picker opens,
+    // which can. Non-media files are filtered out afterwards.
+    type: 'file', multiple: true, hidden: true,
     onchange: (e) => { run(e.target.files); e.target.value = ''; },
   });
   const folderInput = h('input', {
@@ -321,7 +324,7 @@ function namedImportCard() {
       'For clips and photos you\'ve already named by date, like 20250131.mp4 or 20250131_02.jpg. ',
       'The date comes from the file name first. If a name has no date, the photo or video\'s own date is used. ',
       'Numbered files from the same day stay in order, and anything already in your inbox is skipped.'),
-    touch && h('p', { class: 'muted small' }, 'Tip: in the picker, open Drive from the menu to choose files straight from a Google Drive folder.'),
+    touch && h('p', { class: 'muted small' }, 'Tip: in the file picker, tap ☰ (top left) and choose Drive to pick straight from a Google Drive folder. Long-press one file, then tap the others (or ⋮ › Select all).'),
     h('div', { class: 'list-row' },
       h('div', {},
         h('span', { class: 'small', style: { fontWeight: '600' } }, 'Fill empty days automatically'),
