@@ -12,7 +12,8 @@ import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, 
 import { createScrubber } from '../scrubber.js';
 import { buildLoop, startLoopAudio } from '../loopcache.js';
 import * as J from '../jobs.js';
-import { suggestSecond } from '../suggest.js';
+import { momentsFor, getMoments, isScanning, momentCount } from '../moments.js';
+import * as Suggest from '../suggest.js';
 import { thumbTile, importWithProgress, dayLabel, usedSourceIds } from './inbox.js';
 
 const PW = 540, PH = 960; // preview canvas size (half of 1080x1920)
@@ -61,7 +62,7 @@ export async function dayView(key, params) {
   const st = {
     mode: 'none', // 'video' | 'photos' | 'none'
     videoBlob: null, sourceId: null, isCut: false, start: 0, duration: 0,
-    suggestedStart: null, userMoved: false,
+    moments: null, momentsScan: null, userMoved: false,
     view: { ...DEFAULT_VIEW }, audio: true,
     // photos: [{ sourceId, mediaId, bitmap, thumbUrl, view, motion }]
     photos: [], active: 0,
@@ -306,19 +307,84 @@ export async function dayView(key, params) {
   video.addEventListener('seeked', nextSeek);
 
   const startLabel = h('span', { class: 'scrub-readout' });
-  const suggestBtn = h('button', {
-    class: 'chip-sage',
-    hidden: true,
-    onclick: () => {
-      if (st.suggestedStart == null) return;
-      seekTo(st.suggestedStart);
-      startPlay();
-      toast('Jumped to ✨ suggested second');
-    },
-  }, icon('sparkle', 13), h('span', {}, 'Best second'));
+  // ---------- best moments ----------
+  // Up to 3 suggested seconds (fewer for short videos). Scanned in the
+  // background on import, so usually ready the moment the day opens.
+  const momentsEl = h('div', { class: 'moments' });
+  const fmtT = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+  function renderMoments() {
+    if (st.mode !== 'video' || st.isCut) return momentsEl.replaceChildren();
+    if (st.moments?.length) {
+      fill(momentsEl,
+        h('span', { class: 'moments-label' }, icon('sparkle', 13), st.moments.length > 1 ? 'Best moments' : 'Best second'),
+        ...st.moments.map((m, i) => h('button', {
+          class: 'chip-sage moment-chip' + (Math.abs(st.start - m.t) < 0.05 ? ' active' : ''),
+          onclick: () => {
+            seekTo(m.t);
+            if (!st.playing) startPlay();
+          },
+        }, st.moments.length > 1 && h('b', {}, String(i + 1)), h('span', {}, fmtT(m.t)))),
+      );
+    } else if (st.momentsScan) {
+      const { p, started } = st.momentsScan;
+      const elapsed = (performance.now() - started) / 1000;
+      const left = p > 0.08 && elapsed > 1 ? Math.max(1, Math.round((elapsed * (1 - p)) / p)) : null;
+      const n = momentCount(st.duration);
+      fill(momentsEl,
+        h('span', { class: 'moments-scan' },
+          h('span', { class: 'job-spinner' }),
+          h('span', {}, `Finding ${n > 1 ? `${n} best moments` : 'the best second'}… ${Math.round(p * 100)}%`),
+          left != null && h('span', { class: 'muted' }, ` · about ${left}s left`),
+        ),
+      );
+    } else {
+      momentsEl.replaceChildren();
+    }
+  }
+  function showMoments(m, blob, autoPick) {
+    if (st.videoBlob !== blob || !m) return;
+    st.moments = m.moments;
+    st.momentsAudio = m.audio || null;
+    st.momentsScan = null;
+    if (m.audio) scrubber?.setAudioLevels(m.audio);
+    scrubber?.setMoments(m.moments.map((x) => x.t));
+    if (autoPick && !st.userMoved && m.moments[0]) {
+      setStartSilently(m.moments[0].t);
+      hint.textContent = m.moments.length > 1
+        ? '✨ Best moment picked. Tap the numbers to try the others, or drag to adjust.'
+        : '✨ Best second picked. Drag to adjust.';
+    }
+    renderMoments();
+  }
+  async function loadMoments(blob, sourceId, autoPick) {
+    st.moments = null;
+    st.momentsScan = null;
+    renderMoments();
+    if (!sourceId) return null; // no inbox copy: score from the filmstrip instead
+    const saved = await getMoments(sourceId);
+    if (saved) { showMoments(saved, blob, autoPick); return 'done'; }
+    if (!isScanning(sourceId)) return null; // not started yet: use the filmstrip's frames
+    joinScan({ id: sourceId, blob, duration: st.duration }, null, autoPick);
+    return 'joined';
+  }
+  function joinScan(item, frames, autoPick) {
+    const blob = item.blob;
+    st.momentsScan = st.momentsScan || { p: 0, started: performance.now() };
+    renderMoments();
+    momentsFor(item, {
+      frames,
+      onProgress: (p, started) => {
+        if (st.videoBlob !== blob || st.moments) return;
+        st.momentsScan = { p, started };
+        renderMoments();
+      },
+    }).then((m) => showMoments(m, blob, autoPick))
+      .catch((err) => { console.warn('Best moments failed', err); st.momentsScan = null; renderMoments(); });
+  }
   const hint = h('p', { class: 'muted small' }, 'Drag the sage window to choose your second.');
 
   function updateStartLabel() {
+    if (st.moments) renderMoments();
     const end = Math.min(st.duration, st.start + 1);
     startLabel.replaceChildren(
       h('strong', {}, `${st.start.toFixed(2)}s – ${end.toFixed(2)}s`),
@@ -408,8 +474,6 @@ export async function dayView(key, params) {
     scrubber = null;
     st.mode = 'video';
     st.photos = [];
-    st.suggestedStart = null;
-    suggestBtn.hidden = true;
     Object.assign(st, { videoBlob: blob, sourceId, isCut, start, view: { ...view }, audio });
     video.src = objectUrl(blob);
     await new Promise((res, rej) => {
@@ -420,9 +484,14 @@ export async function dayView(key, params) {
     st.userMoved = false;
     hint.textContent = 'Drag the sage window to choose your second.';
     video.currentTime = start;
+    st.moments = null;
+    st.momentsScan = null;
     if (!isCut) {
+      const momentsState = await loadMoments(blob, sourceId, suggest);
+      if (st.videoBlob !== blob) return;
+      if (!momentsState) { st.momentsScan = { p: 0, started: performance.now() }; renderMoments(); }
       scrubber = createScrubber({
-        blob, duration: st.duration, start,
+        blob, duration: st.duration, start: st.start,
         onScrub: (t) => {
           st.userMoved = true;
           st.start = t;
@@ -436,22 +505,29 @@ export async function dayView(key, params) {
           // Auto-preview the chosen second on release so the user feels the motion.
           startPlay();
         },
-        onFrames: async (frames) => {
-          if (st.videoBlob !== blob) return;
-          if (suggest && !st.userMoved) hint.textContent = 'Finding the best second…';
-          const t = await suggestSecond(blob, frames, st.duration, 1, {
-            onAudioLevels: (levels) => scrubber?.setAudioLevels(levels),
-          }).catch(() => null);
-          if (t == null || st.videoBlob !== blob) return;
-          st.suggestedStart = t;
-          scrubber?.setSuggested(t);
-          suggestBtn.hidden = false;
-          if (suggest && !st.userMoved) {
-            setStartSilently(t);
-            hint.textContent = '✨ Suggested second picked. Drag to adjust.';
-          }
+        // No saved moments and no scan running: the filmstrip's frames do the job,
+        // so its progress is the scan's progress.
+        onProgress: momentsState ? undefined : (p) => {
+          if (st.videoBlob !== blob || st.moments) return;
+          st.momentsScan = { p: p * 0.9, started: st.momentsScan?.started || performance.now() };
+          renderMoments();
+        },
+        onFrames: momentsState ? undefined : (frames) => {
+          if (st.videoBlob !== blob || st.moments) return;
+          if (sourceId) return joinScan({ id: sourceId, blob, duration: st.duration }, frames, suggest);
+          // Not from the inbox: score it without saving.
+          (async () => {
+            const levels = await Suggest.audioLevels(blob, st.duration);
+            const loud = levels ? Suggest.norm(levels) : null;
+            const moments = Suggest.pickMoments(Suggest.analyseFrames(frames), loud, st.duration, momentCount(st.duration));
+            showMoments({ moments, audio: loud }, blob, suggest);
+          })().catch(() => {});
         },
       });
+      if (st.moments) {
+        scrubber.setMoments(st.moments.map((x) => x.t));
+        if (st.momentsAudio) scrubber.setAudioLevels(st.momentsAudio);
+      }
     }
     renderControls();
   }
@@ -585,7 +661,8 @@ export async function dayView(key, params) {
           st.sourceId && h('button', { class: 'btn small', onclick: reopenOriginal }, icon('scissors', 14), h('span', {}, 'Re-trim original')),
         )
         : h('div', { class: 'card stack-sm' },
-          h('div', { class: 'row between' }, startLabel, suggestBtn),
+          startLabel,
+          momentsEl,
           scrubber?.el,
           hint,
           h('div', { class: 'row between' },

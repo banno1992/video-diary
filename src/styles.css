@@ -1317,3 +1317,56 @@ body.jobs-active .sheet-fab { bottom: calc(var(--nav-h) + env(safe-area-inset-bo
   body.jobs-active .toast { bottom: 84px; }
   body.jobs-active .sheet-fab { bottom: 80px; }
 }
+
+/* ---------- best moments ---------- */
+.strip-pins { position: absolute; inset: 0; pointer-events: none; }
+.strip-pin:not(:empty) {
+  top: 3px;
+  width: 15px;
+  height: 15px;
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  color: #3b2f1c;
+}
+.moments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 0;
+}
+.moments:empty { display: none; }
+.moments-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--sage-deep);
+  margin-right: 2px;
+}
+.moment-chip b {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #f7d59c;
+  color: #3b2f1c;
+  font-size: 0.66rem;
+}
+.moment-chip.active {
+  background: var(--sage-deep);
+  color: #fff;
+}
+.moments-scan {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  color: var(--sage-deep);
+}
+.moments-scan .job-spinner { width: 12px; height: 12px; }

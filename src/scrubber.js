@@ -8,12 +8,12 @@ const STRIP_H = 58;
 const FRAME_MAX = 240; // longest side of the cached frames, px
 const MAX_FRAMES = 400;
 
-export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScrub, onCommit, onFrames }) {
+export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScrub, onCommit, onFrames, onProgress }) {
   const frames = []; // sorted { t, bmp }
   let aspect = 16 / 9;
   let startT = start;
   let playhead = null;
-  let suggestedT = null;
+  let moments = []; // best-moment start times, best first
   let audioBins = null;
   let disposed = false;
   let firstTs = 0;
@@ -23,9 +23,9 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
   const head = h('div', { class: 'strip-head' });
   const shadeL = h('div', { class: 'strip-shade' });
   const shadeR = h('div', { class: 'strip-shade' });
-  const pin = h('div', { class: 'strip-pin', hidden: true });
+  const pins = h('div', { class: 'strip-pins' });
   const tooltip = h('div', { class: 'strip-tooltip', hidden: true });
-  const bar = h('div', { class: 'strip', style: { height: `${STRIP_H}px` } }, strip, shadeL, shadeR, pin, win, head);
+  const bar = h('div', { class: 'strip', style: { height: `${STRIP_H}px` } }, strip, shadeL, shadeR, pins, win, head);
   const el = h('div', { class: 'strip-wrap' }, tooltip, bar);
 
   const maxStart = () => Math.max(0, duration - windowLen);
@@ -44,12 +44,12 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
       const frac = Math.max(0, Math.min(1, (playhead - startT) / windowLen));
       head.style.left = `${left + frac * ww}px`;
     }
-    if (suggestedT != null && duration) {
-      pin.hidden = false;
-      pin.style.left = `${((suggestedT + windowLen / 2) / duration) * w}px`;
-    } else {
-      pin.hidden = true;
+    if (pins.childElementCount !== moments.length) {
+      pins.replaceChildren(...moments.map((_, i) => h('div', { class: 'strip-pin' }, moments.length > 1 ? String(i + 1) : '')));
     }
+    moments.forEach((t, i) => {
+      pins.children[i].style.left = `${duration ? ((t + windowLen / 2) / duration) * w : 0}px`;
+    });
     tooltip.style.left = `${Math.min(w - 28, Math.max(28, left + ww / 2))}px`;
     tooltip.textContent = `${startT.toFixed(2)}s`;
   }
@@ -174,6 +174,7 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
       for (let i = 0; i < keyTimes.length && !disposed; i += step) {
         await grab(await sink.getCanvas(keyTimes[i]));
         drawStrip();
+        onProgress?.(0.15 * (i + 1) / keyTimes.length);
       }
 
       // Pass 2: frames every 0.2s (fewer for long videos) for smooth dragging.
@@ -184,7 +185,7 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
       for await (const wc of sink.canvasesAtTimestamps(times)) {
         if (disposed) break;
         await grab(wc);
-        if (++n % 10 === 0) drawStrip();
+        if (++n % 10 === 0) { drawStrip(); onProgress?.(0.15 + 0.85 * n / times.length); }
       }
       drawStrip();
       if (!disposed) onFrames?.(frames);
@@ -200,7 +201,7 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
     el,
     frameAt,
     setStart,
-    setSuggested(t) { suggestedT = t; layout(); },
+    setMoments(ts) { moments = ts || []; layout(); },
     setAudioLevels(bins) { audioBins = bins; drawStrip(); },
     get start() { return startT; },
     get dragging() { return !!drag; },

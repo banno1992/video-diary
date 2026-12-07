@@ -6,6 +6,7 @@ import * as S from './sync.js';
 import * as M from './media.js';
 import { loadFontStylesheet } from './compose.js';
 import { appState } from './state.js';
+import { queueUnscanned } from './moments.js';
 import { h, fill, toast, errorToast, releaseUrls, progressDialog } from './ui.js';
 import { icon } from './icons.js';
 import { calendarView } from './views/calendar.js';
@@ -277,6 +278,8 @@ async function start() {
   if (shareId) history.replaceState(null, '', location.pathname + (location.hash || '#/inbox'));
   route();
   if (shareId) handleShare(shareId).catch(errorToast);
+  // Scan older inbox videos for their best moments once things have settled.
+  setTimeout(() => queueUnscanned().catch(() => {}), 4000);
 }
 
 // Shared files arrive in the background (see public/sw.js). Show how much

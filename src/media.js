@@ -8,6 +8,7 @@ import {
 import exifr from 'exifr';
 import * as db from './db.js';
 import { toKey } from './dates.js';
+import { queueMoments, forgetMoments } from './moments.js';
 
 export const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -280,6 +281,8 @@ export async function importFiles(files, { onProgress } = {}) {
     }
   }
   onProgress?.(files.length, files.length, '');
+  // Look for each new video's best moments in the background.
+  queueMoments(added.filter((a) => a.kind === 'video'));
   return added;
 }
 
@@ -300,7 +303,7 @@ export async function inboxItems() {
 }
 
 export const getInbox = (id) => db.get('inbox', id);
-export const removeInbox = (id) => db.del('inbox', id);
+export const removeInbox = (id) => { forgetMoments(id); return db.del('inbox', id); };
 
 // ---------- assets (what the diary actually uses) ----------
 
