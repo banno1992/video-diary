@@ -39,8 +39,8 @@ export function buildAeScript(project, from, to) {
       const n = day.photos.length;
       day.photos.forEach((p, j) => {
         const m = media[p.mediaId];
-        const z0 = kenBurnsZoom(p.view, p.motion || 'in', s.kenBurns, 0);
-        const z1 = kenBurnsZoom(p.view, p.motion || 'in', s.kenBurns, 1);
+        const z0 = kenBurnsZoom(p.view, p.motion || 'in', s.kenBurns, 0, n);
+        const z1 = kenBurnsZoom(p.view, p.motion || 'in', s.kenBurns, 1, n);
         const seg = 1 / n;
         e.layers.push({
           file: m.name, start: i + j * seg, end: i + (j + 1) * seg, audio: false,

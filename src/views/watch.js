@@ -187,7 +187,7 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
       const t = Math.min(0.999, Math.max(0, elapsed));
       const { index, progress } = photoAt(current.photos, t);
       const p = current.photos[index];
-      const z = kenBurnsZoom(p.view, p.motion, project.settings.kenBurns, progress);
+      const z = kenBurnsZoom(p.view, p.motion, project.settings.kenBurns, progress, current.photos.length);
       drawSource(ctx, p.bitmap, p.bitmap.width, p.bitmap.height, PW, PH, { ...p.view, zoom: z });
       updateBars(t);
       if (playing && elapsed >= 1.0) {

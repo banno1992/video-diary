@@ -32,8 +32,11 @@ export function clamp(v, lo, hi) {
 const ease = (t) => t * t * (3 - 2 * t) * 0.35 + t * 0.65; // gentle ease, mostly linear
 
 // Zoom for a still at progress t (0..1) through its time on screen.
-export function kenBurnsZoom(view, motion, amount, t) {
+// `count` is how many photos share the day's second: the zoom is split
+// between them, so 4 photos each move a quarter as far (same speed as one).
+export function kenBurnsZoom(view, motion, amount, t, count = 1) {
   const z = view.zoom || 1;
+  amount /= Math.max(1, count);
   if (motion === 'none' || !amount) return z;
   const e = ease(t);
   return motion === 'out' ? z * (1 + amount * (1 - e)) : z * (1 + amount * e);

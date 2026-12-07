@@ -40,7 +40,7 @@ export function drawPhotosFrame(ctx, loaded, t, W, H, kenBurns) {
   const { index, progress } = photoAt(loaded.day.photos, t);
   const p = loaded.day.photos[index];
   const bmp = loaded.bitmaps[index];
-  const zoom = kenBurnsZoom(p.view, p.motion || 'in', kenBurns, progress);
+  const zoom = kenBurnsZoom(p.view, p.motion || 'in', kenBurns, progress, loaded.day.photos.length);
   drawSource(ctx, bmp, bmp.width, bmp.height, W, H, { ...p.view, zoom });
 }
 

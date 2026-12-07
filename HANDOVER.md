@@ -155,3 +155,8 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - The save buttons ("Save & next" / "Save & finish" plus "Save", from `saveRow()`) now sit directly under the preview, above the scrubber and photo cards. "Clear this day" moved to its own `clearRow()` at the bottom.
   - The "Tap preview to play · Drag to frame" hint under the preview is gone (`previewHint` removed).
   - On touch screens (`pointer: coarse`), the zoom slider is hidden, because pinching the preview zooms. The zoom value and a "Reset framing" link stay. Mouse users still get the slider.
+
+## 18. Photo zoom split across the photos in a day (Claude, 7 Dec 2026)
+
+- `src/compose.js`: `kenBurnsZoom(view, motion, amount, t, count = 1)` divides the zoom amount by `count`, the number of photos in the day. Before, each photo did the full zoom (default 8%) in its 1/n s slice, so 4 photos zoomed 4× faster than 1. Now 4 photos each zoom 2%, which keeps the same speed as a single photo across the second.
+- Every caller passes the count: `render.js` (`drawPhotosFrame`), `ae.js` (keyframes), `views/day.js` (editor preview) and `views/watch.js`. Any new caller must pass it too.

@@ -190,7 +190,7 @@ export async function dayView(key, params) {
         loopProg = t;
         const { index, progress } = photoAt(st.photos, t);
         const p = st.photos[index];
-        const z = kenBurnsZoom(p.view, p.motion, project.settings.kenBurns, progress);
+        const z = kenBurnsZoom(p.view, p.motion, project.settings.kenBurns, progress, st.photos.length);
         drawSource(ctx, p.bitmap, p.bitmap.width, p.bitmap.height, PW, PH, { ...p.view, zoom: z });
       } else {
         const p = st.photos[st.active];
