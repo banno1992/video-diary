@@ -939,6 +939,27 @@ export async function dayView(key, params) {
   }
 
   // ---------- candidates (same day + modal trigger) ----------
+  // Unused clips from the day before and the day after, as quick stand-ins
+  // for a day with nothing (or nothing good) of its own.
+  function nearbySection(items, used, isSel) {
+    const near = [addDays(key, -1), addDays(key, 1)]
+      .map((k) => ({ k, its: items.filter((i) => i.dayKey === k && (!used.has(i.id) || isSel(i))) }))
+      .filter((g) => g.its.length);
+    if (!near.length) return [];
+    return [
+      h('div', { class: 'row between cand-head nearby-head' },
+        h('h3', { class: 'section-kicker' }, `Unused from ${near.map((g) => shortDay(g.k)).join(' & ')}`),
+      ),
+      h('div', { class: 'tiles' },
+        near.flatMap((g) => g.its.map((it) => thumbTile(it, {
+          selected: isSel(it),
+          badgeText: shortDay(g.k),
+          onclick: () => pickInboxItem(it),
+        }))),
+      ),
+    ];
+  }
+
   async function renderCandidates() {
     const items = await M.inboxItems();
     const used = usedSourceIds();
@@ -966,6 +987,7 @@ export async function dayView(key, params) {
           title: 'Add photos or videos',
         }, icon('plus', 18), h('span', {}, 'Add')),
       ),
+      ...nearbySection(items, used, isSel),
       spare.length > 0 && h('button', {
         class: 'link-btn muted',
         onclick: async () => {

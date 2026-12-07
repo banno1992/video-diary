@@ -1386,3 +1386,4 @@ body.jobs-active .sheet-fab { bottom: calc(var(--nav-h) + env(safe-area-inset-bo
   line-height: 1;
 }
 .badge-tr .job-spinner { width: 11px; height: 11px; }
+.nearby-head { margin-top: 14px; }

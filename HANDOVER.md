@@ -131,3 +131,7 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 - `src/scrubber.js`: a new `cached` option. Given the saved stills, it draws them at once and skips both decoding passes.
 - `src/views/day.js`: `loadVideo()` passes `loadStrip(sourceId)` to the scrubber. If no stills are saved yet, the scrubber decodes the video itself as before.
 - `src/views/inbox.js`: `thumbTile()` has `data-id` and a top-right `.badge-tr` mark: a spinner while queued or scanning, ✨ when ready. `watchScanBadges(root)` keeps these marks live and is used by the inbox and the day editor. `inboxView` now returns `{ el, cleanup }`.
+
+## 14. Unused clips from the neighbouring days in the day editor (Claude, 7 Dec 2026)
+
+- `src/views/day.js`: `nearbySection(items, used, isSel)` adds an "Unused from <day before> & <day after>" row below "From <day>" in `renderCandidates()`. It shows inbox items dated one day either side that no saved day uses yet (or that are selected in the editor), each labelled with its own date (`badgeText`). Tapping a tile uses it for this day through `pickInboxItem()`, the same as any other candidate. The section is hidden when both neighbouring days have nothing unused. "Other days (N)" is unchanged.
