@@ -1,6 +1,8 @@
 // Service worker: makes the app work offline and receives files shared
 // from other apps (e.g. Google Photos > Share > Video Diary).
-const CACHE = 'video-diary-v3';
+const CACHE = 'video-diary-v4';
+// Smile/laugh models and their WebAssembly (~45 MB): kept across app updates.
+const MODEL_CACHE = 'video-diary-models-v1';
 const DB_NAME = 'video-diary'; // keep in sync with src/db.js
 const DB_VERSION = 1;
 const STORES = ['kv', 'inbox', 'assets', 'shared'];
@@ -8,7 +10,7 @@ const STORES = ['kv', 'inbox', 'assets', 'shared'];
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== CACHE && k !== MODEL_CACHE) await caches.delete(k);
     await self.clients.claim();
   })());
 });
@@ -99,7 +101,21 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const sameOrigin = url.origin === self.location.origin;
   const isFont = url.host === 'fonts.googleapis.com' || url.host === 'fonts.gstatic.com';
-  if (!sameOrigin && !isFont) return; // Google APIs etc. go straight to the network
+  const isModel = (url.host === 'storage.googleapis.com' && url.pathname.startsWith('/mediapipe-models/')) ||
+    (sameOrigin && url.pathname.includes('/mediapipe/'));
+  if (!sameOrigin && !isFont && !isModel) return; // Google APIs etc. go straight to the network
+
+  if (isModel) {
+    event.respondWith((async () => {
+      const c = await caches.open(MODEL_CACHE);
+      const hit = await c.match(req);
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.ok) c.put(req, res.clone());
+      return res;
+    })());
+    return;
+  }
 
   // Pages: network first so updates arrive; everything else: cache first.
   if (req.mode === 'navigate') {

@@ -12,9 +12,8 @@ import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, 
 import { createScrubber } from '../scrubber.js';
 import { buildLoop, startLoopAudio } from '../loopcache.js';
 import * as J from '../jobs.js';
-import { momentsFor, getMoments, isScanning, momentCount } from '../moments.js';
-import * as Suggest from '../suggest.js';
-import { thumbTile, importWithProgress, dayLabel, usedSourceIds } from './inbox.js';
+import { momentsFor, getMoments, momentCount } from '../moments.js';
+import { thumbTile, importWithProgress, dayLabel, usedSourceIds, clearUnusedForDay } from './inbox.js';
 
 const PW = 540, PH = 960; // preview canvas size (half of 1080x1920)
 const MAX_PHOTOS = 4;
@@ -308,8 +307,9 @@ export async function dayView(key, params) {
 
   const startLabel = h('span', { class: 'scrub-readout' });
   // ---------- best moments ----------
-  // Up to 3 suggested seconds (fewer for short videos). Scanned in the
-  // background on import, so usually ready the moment the day opens.
+  // Up to 3 suggested seconds (fewer for short videos), with smiles and laughs
+  // weighted highest. Scanned in the background on import, so usually ready
+  // the moment the day opens.
   const momentsEl = h('div', { class: 'moments' });
   const fmtT = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
   function renderMoments() {
@@ -323,18 +323,22 @@ export async function dayView(key, params) {
             seekTo(m.t);
             if (!st.playing) startPlay();
           },
-        }, st.moments.length > 1 && h('b', {}, String(i + 1)), h('span', {}, fmtT(m.t)))),
+        }, st.moments.length > 1 && h('b', {}, String(i + 1)), h('span', {}, fmtT(m.t)),
+        m.smile && h('span', { title: 'Smiling', 'aria-label': 'smiling' }, '😊'),
+        m.laugh && h('span', { title: 'Laughing', 'aria-label': 'laughing' }, '😂'))),
       );
     } else if (st.momentsScan) {
-      const { p, started } = st.momentsScan;
+      const { p, started, stage } = st.momentsScan;
       const elapsed = (performance.now() - started) / 1000;
       const left = p > 0.08 && elapsed > 1 ? Math.max(1, Math.round((elapsed * (1 - p)) / p)) : null;
       const n = momentCount(st.duration);
       fill(momentsEl,
         h('span', { class: 'moments-scan' },
           h('span', { class: 'job-spinner' }),
-          h('span', {}, `Finding ${n > 1 ? `${n} best moments` : 'the best second'}… ${Math.round(p * 100)}%`),
-          left != null && h('span', { class: 'muted' }, ` · about ${left}s left`),
+          stage === 'models'
+            ? h('span', {}, 'Getting smile & laugh detection ready (first time only)…')
+            : h('span', {}, `Looking for ${n > 1 ? `the ${n} best moments` : 'the best second'}… ${Math.round(p * 100)}%`),
+          stage !== 'models' && left != null && h('span', { class: 'muted' }, ` · about ${left}s left`),
         ),
       );
     } else {
@@ -359,23 +363,16 @@ export async function dayView(key, params) {
   async function loadMoments(blob, sourceId, autoPick) {
     st.moments = null;
     st.momentsScan = null;
+    const saved = sourceId && (await getMoments(sourceId));
+    if (saved) return showMoments(saved, blob, autoPick);
+    // Scan now (or join the background scan); a video that isn't in the inbox isn't saved.
+    st.momentsScan = { p: 0, started: performance.now() };
     renderMoments();
-    if (!sourceId) return null; // no inbox copy: score from the filmstrip instead
-    const saved = await getMoments(sourceId);
-    if (saved) { showMoments(saved, blob, autoPick); return 'done'; }
-    if (!isScanning(sourceId)) return null; // not started yet: use the filmstrip's frames
-    joinScan({ id: sourceId, blob, duration: st.duration }, null, autoPick);
-    return 'joined';
-  }
-  function joinScan(item, frames, autoPick) {
-    const blob = item.blob;
-    st.momentsScan = st.momentsScan || { p: 0, started: performance.now() };
-    renderMoments();
-    momentsFor(item, {
-      frames,
-      onProgress: (p, started) => {
+    momentsFor({ id: sourceId || `tmp-${Date.now()}`, blob, duration: st.duration }, {
+      save: !!sourceId,
+      onProgress: (p, started, stage) => {
         if (st.videoBlob !== blob || st.moments) return;
-        st.momentsScan = { p, started };
+        st.momentsScan = { p, started, stage };
         renderMoments();
       },
     }).then((m) => showMoments(m, blob, autoPick))
@@ -487,9 +484,8 @@ export async function dayView(key, params) {
     st.moments = null;
     st.momentsScan = null;
     if (!isCut) {
-      const momentsState = await loadMoments(blob, sourceId, suggest);
+      await loadMoments(blob, sourceId, suggest);
       if (st.videoBlob !== blob) return;
-      if (!momentsState) { st.momentsScan = { p: 0, started: performance.now() }; renderMoments(); }
       scrubber = createScrubber({
         blob, duration: st.duration, start: st.start,
         onScrub: (t) => {
@@ -504,24 +500,6 @@ export async function dayView(key, params) {
           requestSeek(t);
           // Auto-preview the chosen second on release so the user feels the motion.
           startPlay();
-        },
-        // No saved moments and no scan running: the filmstrip's frames do the job,
-        // so its progress is the scan's progress.
-        onProgress: momentsState ? undefined : (p) => {
-          if (st.videoBlob !== blob || st.moments) return;
-          st.momentsScan = { p: p * 0.9, started: st.momentsScan?.started || performance.now() };
-          renderMoments();
-        },
-        onFrames: momentsState ? undefined : (frames) => {
-          if (st.videoBlob !== blob || st.moments) return;
-          if (sourceId) return joinScan({ id: sourceId, blob, duration: st.duration }, frames, suggest);
-          // Not from the inbox: score it without saving.
-          (async () => {
-            const levels = await Suggest.audioLevels(blob, st.duration);
-            const loud = levels ? Suggest.norm(levels) : null;
-            const moments = Suggest.pickMoments(Suggest.analyseFrames(frames), loud, st.duration, momentCount(st.duration));
-            showMoments({ moments, audio: loud }, blob, suggest);
-          })().catch(() => {});
         },
       });
       if (st.moments) {
@@ -967,6 +945,8 @@ export async function dayView(key, params) {
       (st.mode === 'photos' && st.photos.some((p) => p.sourceId === it.id));
     const sameDay = items.filter((i) => i.dayKey === key);
     const others = items.filter((i) => i.dayKey !== key);
+    // Once the day is saved, offer to clear the uploads it isn't using.
+    const spare = P.getDay(key) ? sameDay.filter((i) => !used.has(i.id) && !isSel(i)) : [];
 
     fill(candidates,
       h('div', { class: 'row between cand-head' },
@@ -985,6 +965,13 @@ export async function dayView(key, params) {
           title: 'Add photos or videos',
         }, icon('plus', 18), h('span', {}, 'Add')),
       ),
+      spare.length > 0 && h('button', {
+        class: 'link-btn muted',
+        onclick: async () => {
+          const keep = [st.sourceId, ...st.photos.map((p) => p.sourceId)].filter(Boolean);
+          if (await clearUnusedForDay(key, { keep })) renderCandidates();
+        },
+      }, icon('trash', 13), h('span', {}, `Clear ${spare.length} unused from this day`)),
     );
   }
 

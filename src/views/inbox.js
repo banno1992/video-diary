@@ -97,6 +97,28 @@ export function usedSourceIds() {
   return used;
 }
 
+// Removes a filled day's other uploads (the ones its saved moment doesn't use).
+// Returns how many were removed, or 0 if the user said no.
+export async function clearUnusedForDay(key, { keep = [] } = {}) {
+  const used = usedSourceIds();
+  const extra = (await M.inboxItems()).filter((i) => i.dayKey === key && !used.has(i.id) && !keep.includes(i.id));
+  if (!extra.length) return 0;
+  if (!(await confirmDialog(
+    `Remove the ${extra.length} other upload${extra.length === 1 ? '' : 's'} from ${dayLabel(key)} that this day isn't using? The saved moment stays.`,
+    `Remove ${extra.length}`,
+    { title: 'Clear unused', danger: true },
+  ))) return 0;
+  for (const it of extra) await M.removeInbox(it.id);
+  await appState.refreshInboxCount();
+  toast(`Cleared ${extra.length} unused upload${extra.length === 1 ? '' : 's'}`);
+  return extra.length;
+}
+
+// All unused uploads on days that are already filled.
+function unusedOnFilledDays(items, used) {
+  return items.filter((i) => !used.has(i.id) && P.getDay(i.dayKey));
+}
+
 export async function inboxView() {
   let items = await M.inboxItems();
   let filter = 'waiting'; // 'waiting' | 'all' | 'used'
@@ -171,6 +193,23 @@ export async function inboxView() {
         }, lbl)),
       ),
       h('div', { class: 'row wrap' },
+        !selecting && unusedOnFilledDays(items, used).length > 0 && h('button', {
+          class: 'btn small',
+          onclick: async () => {
+            const extra = unusedOnFilledDays(items, used);
+            if (!(await confirmDialog(
+              `Remove ${extra.length} upload${extra.length === 1 ? '' : 's'} that ${extra.length === 1 ? "isn't" : "aren't"} being used, from days that are already filled? Those days keep their saved moment.`,
+              `Remove ${extra.length}`,
+              { title: 'Clear unused', danger: true },
+            ))) return;
+            for (const it of extra) await M.removeInbox(it.id);
+            const gone = new Set(extra.map((i) => i.id));
+            items = items.filter((i) => !gone.has(i.id));
+            await appState.refreshInboxCount();
+            toast(`Cleared ${extra.length} unused upload${extra.length === 1 ? '' : 's'}`);
+            render();
+          },
+        }, icon('trash', 14), h('span', {}, `Clear ${unusedOnFilledDays(items, used).length} unused on filled days`)),
         usedItems.length > 0 && !selecting && h('button', {
           class: 'btn small',
           onclick: async () => {
@@ -231,16 +270,27 @@ export async function inboxView() {
     fill(list,
       ...[...groups].map(([key, its]) => {
         const dayFilled = !!P.getDay(key);
+        const spare = dayFilled ? items.filter((i) => i.dayKey === key && !used.has(i.id)).length : 0;
         return h('section', { class: 'card group-card' },
           h('div', { class: 'group-head' },
             h('div', { class: 'row' },
               h('span', { class: `status-dot ${dayFilled ? 'sage' : 'apricot'}` }),
               h('h3', {}, dayLabel(key)),
             ),
-            !selecting && h('a', {
-              class: `pill-cta ${dayFilled ? 'sage' : 'apricot'}`,
-              href: `#/day/${key}`,
-            }, dayFilled ? 'Filled ✓' : 'Pick second ›'),
+            !selecting && h('div', { class: 'row' },
+              spare > 0 && h('button', {
+                class: 'link-btn muted',
+                onclick: async () => {
+                  if (!(await clearUnusedForDay(key))) return;
+                  items = await M.inboxItems();
+                  render();
+                },
+              }, icon('trash', 13), h('span', {}, `Clear ${spare} unused`)),
+              h('a', {
+                class: `pill-cta ${dayFilled ? 'sage' : 'apricot'}`,
+                href: `#/day/${key}`,
+              }, dayFilled ? 'Filled ✓' : 'Pick second ›'),
+            ),
           ),
           h('div', { class: 'tiles' }, its.map((it) => thumbTile(it, {
             selected: selected.has(it.id),

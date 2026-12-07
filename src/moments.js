@@ -1,12 +1,10 @@
-// "Best moments": finds up to 3 lively seconds in a video and remembers them,
-// so the day editor can show them straight away. Videos are scanned in the
-// background as soon as they are imported, one at a time.
-import { Input, BlobSource, ALL_FORMATS, CanvasSink } from 'mediabunny';
+// "Best moments": finds up to 3 seconds in a video worth keeping, weighting
+// smiles and laughter highest, and remembers them so the day editor can show
+// them straight away. The scan itself runs in a worker (moments.worker.js);
+// videos are scanned in the background as soon as they are imported.
 import * as db from './db.js';
-import { analyseFrames, audioLevels, norm, pickMoments } from './suggest.js';
 
-const VERSION = 2;
-const SMALL = 64; // longest side of the frames used for scoring, px
+const VERSION = 3; // bump when the scoring changes, so old results are re-scanned
 const key = (id) => `moments:${id}`;
 
 // How many moments to look for: under 20 s → 1, 20–30 s → 2, 30 s and over → 3.
@@ -18,66 +16,62 @@ export async function getMoments(id) {
 }
 export const forgetMoments = (id) => db.del('kv', key(id)).catch(() => {});
 
-// Decodes small frames (every 0.2 s, fewer for long videos) for scoring.
-async function decodeSmallFrames(blob, duration, onProgress) {
-  const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
-  const frames = [];
-  try {
-    const track = await input.getPrimaryVideoTrack();
-    if (!track) return frames;
-    const w = await track.getDisplayWidth();
-    const h = await track.getDisplayHeight();
-    const s = SMALL / Math.max(w, h);
-    const sink = new CanvasSink(track, { width: Math.max(8, Math.round(w * s)), height: Math.max(8, Math.round(h * s)), fit: 'fill' });
-    const first = await track.getFirstTimestamp();
-    const every = Math.max(0.2, duration / 400);
-    const times = [];
-    for (let t = 0; t < duration; t += every) times.push(first + t);
-    let n = 0;
-    for await (const wc of sink.canvasesAtTimestamps(times)) {
-      if (wc) frames.push({ t: wc.timestamp - first, bmp: await createImageBitmap(wc.canvas) });
-      if (++n % 5 === 0) onProgress?.(n / times.length);
+// ---------- the worker ----------
+let worker = null;
+const pending = new Map(); // id -> { resolve, reject, onProgress }
+
+function getWorker() {
+  if (worker) return worker;
+  worker = new Worker(new URL('./moments.worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = (e) => {
+    const { type, id } = e.data;
+    const job = pending.get(id);
+    if (!job) return;
+    if (type === 'progress') job.onProgress(e.data.p, e.data.stage);
+    else {
+      pending.delete(id);
+      if (type === 'done') job.resolve(e.data.result);
+      else job.reject(new Error(e.data.message));
     }
-    return frames;
-  } finally {
-    input.dispose?.();
-  }
+  };
+  worker.onerror = (e) => {
+    console.warn('Moments worker failed', e.message);
+    for (const job of pending.values()) job.reject(new Error(e.message || 'Moments worker failed'));
+    pending.clear();
+    worker = null;
+  };
+  return worker;
 }
 
-// Scores the video. `frames` (from the filmstrip) skips decoding when given.
-async function analyse(blob, duration, { frames, onProgress } = {}) {
-  let own = null;
-  if (!frames) {
-    own = await decodeSmallFrames(blob, duration, (p) => onProgress?.(p * 0.85));
-    frames = own;
-  }
-  try {
-    const scored = analyseFrames(frames);
-    onProgress?.(0.88);
-    const levels = await audioLevels(blob, duration);
-    const loud = levels ? norm(levels).map((x) => Math.round(x * 100) / 100) : null;
-    onProgress?.(1);
-    const moments = pickMoments(scored, loud, duration, momentCount(duration));
-    return { v: VERSION, duration, moments, audio: loud };
-  } finally {
-    for (const f of own || []) f.bmp.close();
-  }
+function runInWorker(id, blob, duration, onProgress) {
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject, onProgress });
+    getWorker().postMessage({
+      id, blob, duration,
+      count: momentCount(duration),
+      base: new URL('./mediapipe/', document.baseURI).href,
+    });
+  });
 }
 
 // ---------- one scan per video, shared by everyone who asks ----------
-const running = new Map(); // id -> { promise, progress, listeners:Set }
+const running = new Map(); // id -> { promise, progress, stage, started, listeners:Set }
 
-function scan(id, blob, duration, opts = {}) {
+function scan(id, blob, duration, save) {
   let job = running.get(id);
   if (!job) {
-    job = { progress: 0, listeners: new Set(), started: performance.now() };
-    const report = (p) => {
+    job = { progress: 0, stage: null, listeners: new Set(), started: performance.now() };
+    const report = (p, stage) => {
+      // The first scan downloads the models; don't count that in the time estimate.
+      if (job.stage === 'models' && stage !== 'models') job.started = performance.now();
       job.progress = p;
-      for (const fn of job.listeners) fn(p, job.started);
+      job.stage = stage || null;
+      for (const fn of job.listeners) fn(p, job.started, job.stage);
     };
-    job.promise = analyse(blob, duration, { frames: opts.frames, onProgress: report })
+    job.promise = runInWorker(id, blob, duration, report)
       .then(async (m) => {
-        await db.put('kv', key(id), m).catch(() => {});
+        m = { v: VERSION, ...m };
+        if (save) await db.put('kv', key(id), m).catch(() => {});
         return m;
       })
       .finally(() => running.delete(id));
@@ -87,16 +81,18 @@ function scan(id, blob, duration, opts = {}) {
 }
 
 /**
- * The moments for an inbox video: saved ones straight away, otherwise scans it
- * (or joins a scan already running). onProgress(fraction, startedAt).
+ * The moments for a video: saved ones straight away, otherwise scans it (or
+ * joins a scan already running). onProgress(fraction, startedAt, stage), where
+ * stage is 'models' while the smile/laugh models load for the first time.
+ * Pass save:false for a video that isn't in the inbox.
  */
-export async function momentsFor(item, { frames, onProgress } = {}) {
-  const saved = await getMoments(item.id);
+export async function momentsFor(item, { onProgress, save = true } = {}) {
+  const saved = save ? await getMoments(item.id) : null;
   if (saved) return saved;
-  const job = scan(item.id, item.blob, item.duration, { frames });
+  const job = scan(item.id, item.blob, item.duration, save);
   if (onProgress) {
     job.listeners.add(onProgress);
-    onProgress(job.progress, job.started);
+    onProgress(job.progress, job.started, job.stage);
   }
   try {
     return await job.promise;
@@ -122,8 +118,7 @@ async function pump() {
   busy = true;
   try {
     while (queue.length) {
-      // Let the screen settle first; scanning is the lowest priority.
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 400)); // let the screen settle first
       const id = queue.shift();
       if (await getMoments(id)) continue;
       const item = await db.get('inbox', id).catch(() => null);
@@ -135,11 +130,17 @@ async function pump() {
   }
 }
 
-// On start-up, scan any inbox videos that haven't been scanned yet.
+// On start-up, scan inbox videos that haven't been scanned yet (or were only
+// scanned without the smile/laugh models, e.g. while offline).
 export async function queueUnscanned() {
   const items = await db.values('inbox').catch(() => []);
   const todo = [];
-  for (const it of items) if (it.kind === 'video' && !(await getMoments(it.id))) todo.push(it);
+  for (const it of items) {
+    if (it.kind !== 'video') continue;
+    const m = await getMoments(it.id);
+    if (!m) todo.push(it);
+    else if (!m.smart && navigator.onLine) { await forgetMoments(it.id); todo.push(it); }
+  }
   todo.sort((a, b) => b.addedAt - a.addedAt);
   queueMoments(todo);
 }
