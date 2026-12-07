@@ -969,7 +969,7 @@ export async function dayView(key, params) {
     const used = usedSourceIds();
     const isSel = (it) => (st.mode === 'video' && st.sourceId === it.id && !st.isCut) ||
       (st.mode === 'photos' && st.photos.some((p) => p.sourceId === it.id));
-    const sameDay = items.filter((i) => i.dayKey === key);
+    const sameDay = items.filter((i) => i.dayKey === key).sort((x, y) => x.takenAt - y.takenAt);
     const others = items.filter((i) => i.dayKey !== key);
     // Once the day is saved, offer to clear the uploads it isn't using.
     const spare = P.getDay(key) ? sameDay.filter((i) => !used.has(i.id) && !isSel(i)) : [];

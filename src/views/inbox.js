@@ -15,10 +15,11 @@ export function dayLabel(key) {
   return `${weekdayName(d.getDay(), true)} ${d.getDate()} ${monthName(d.getMonth(), true)} ${d.getFullYear()}`;
 }
 
-export async function importWithProgress(files) {
+export async function importWithProgress(files, opts = {}) {
   const prog = progressDialog('Adding to inbox');
   try {
     const added = await M.importFiles(files, {
+      ...opts,
       onProgress: (i, n, name) => prog.update(n ? i / n : 1, name ? `Reading ${name}` : ''),
     });
     const sum = M.importSummary(added);
@@ -322,7 +323,8 @@ export async function inboxView() {
               }, dayFilled ? 'Filled ✓' : 'Pick second ›'),
             ),
           ),
-          h('div', { class: 'tiles' }, its.map((it) => thumbTile(it, {
+          // within a day, oldest first (so 20250131_01 comes before _02)
+          h('div', { class: 'tiles' }, [...its].sort((x, y) => x.takenAt - y.takenAt).map((it) => thumbTile(it, {
             selected: selected.has(it.id),
             used: used.has(it.id),
             onclick: () => {

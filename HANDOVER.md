@@ -165,3 +165,12 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 
 - `src/views/settings.js`: "Your diary" now has **Start date** and **End date** pickers instead of a raw "Days" number. Below them is a summary line ("7 Feb 2026 – 6 Feb 2027 · 365 days (about 1 year)") and **Extend by +1 month / +6 months / +1 year** buttons, which move the end date. The data model is unchanged: the end date is saved as `settings.length = diffDays(start, end) + 1`, capped at 3660 days (10 years).
 - Saving asks first if any saved days would fall outside the new dates. Those days are not deleted; they are only hidden from the calendar and exports until the dates are widened again.
+
+## 20. Import files already named by date (Claude, 7 Dec 2026)
+
+- **Settings › "Import files named by date"** (`namedImportCard()` in `src/views/settings.js`): a "Choose files" button, plus "Choose a folder" (`webkitdirectory`) on mouse devices. Only image and video files are taken. It calls `importWithProgress(files, { nameFirst: true })` (`views/inbox.js`, which now passes options through), then shows how many were dated from names and opens the inbox. On Android, the system picker can browse Google Drive.
+- `src/media.js`:
+  - `importFiles(files, { nameFirst })`: with `nameFirst`, the date from the file name (`dateFromOwnName`) is used before EXIF or video metadata. Without a date in the name, it falls back to metadata as before.
+  - `dateFromOwnName()` reads `YYYYMMDD` / `YYYY-MM-DD` plus an optional sequence number (`_02`, ` (2)`). The sequence number is stored as minutes past 12:00, so numbered files from one day keep their order.
+  - Every inbox item now records `dateFrom`: `'name'`, `'metadata'`, `'photo'` (the date of the photo a Live/Motion video came from) or `'file'` (last-modified time).
+- Inbox day groups and the day editor's "From <day>" row now list that day's items oldest first (by `takenAt`), so `_01` comes before `_02`.

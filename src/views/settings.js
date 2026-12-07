@@ -6,7 +6,7 @@ import { appState } from '../state.js';
 import { GOOGLE_CLIENT_ID } from '../config.js';
 import { h, fill, toast, confirmDialog, fmtBytes, toggleSwitch } from '../ui.js';
 import { icon } from '../icons.js';
-import { usedSourceIds } from './inbox.js';
+import { usedSourceIds, importWithProgress } from './inbox.js';
 import { addDays, diffDays, fromKey, toKey, monthName } from '../dates.js';
 
 export async function settingsView() {
@@ -161,6 +161,9 @@ export async function settingsView() {
         }, 'Save diary settings'),
       ),
 
+      // 1b. Import files already named by date
+      namedImportCard(),
+
       // 2. Google Drive backup (hooks preserved for upcoming Google sign-in work)
       h('section', { class: 'card stack-sm' },
         h('div', { class: 'row between' },
@@ -253,4 +256,46 @@ export async function settingsView() {
 
   await render();
   return el;
+}
+
+// ---------- import files you've already named by date ----------
+// e.g. "20250131.mp4", "20250131_02.jpg". The date in the name wins; files
+// without one fall back to the photo/video's own date.
+const MEDIA_RE = /\.(jpe?g|png|webp|heic|heif|avif|mp4|mov|m4v|webm|3gp)$/i;
+
+function namedImportCard() {
+  const run = async (fileList) => {
+    const files = [...fileList].filter((f) => /^(image|video)\//.test(f.type) || MEDIA_RE.test(f.name));
+    if (!files.length) return toast('No photos or videos found there');
+    const ok = await importWithProgress(files, { nameFirst: true });
+    if (!ok.length) return;
+    const byName = ok.filter((i) => i.dateFrom === 'name').length;
+    const other = ok.length - byName;
+    toast(`${byName} dated from file names${other ? `, ${other} from their own date` : ''}`, { ms: 5000 });
+    location.hash = '#/inbox';
+  };
+  const filesInput = h('input', {
+    type: 'file', multiple: true, accept: 'image/*,video/*', hidden: true,
+    onchange: (e) => { run(e.target.files); e.target.value = ''; },
+  });
+  const folderInput = h('input', {
+    type: 'file', multiple: true, hidden: true, webkitdirectory: true,
+    onchange: (e) => { run(e.target.files); e.target.value = ''; },
+  });
+  folderInput.setAttribute('webkitdirectory', '');
+  const touch = matchMedia('(pointer: coarse)').matches;
+  return h('section', { class: 'card stack-sm' },
+    h('span', { class: 'section-kicker' }, 'Import files named by date'),
+    h('p', { class: 'muted small' },
+      'For clips and photos you\'ve already named by date, like 20250131.mp4 or 20250131_02.jpg. ',
+      'The date comes from the file name first. If a name has no date, the photo or video\'s own date is used. ',
+      'Numbered files from the same day stay in order, and anything already in your inbox is skipped.'),
+    touch && h('p', { class: 'muted small' }, 'Tip: in the picker, open Drive from the menu to choose files straight from a Google Drive folder.'),
+    h('div', { class: 'row wrap' },
+      h('button', { class: 'btn sand', onclick: () => filesInput.click() }, icon('plus', 15), h('span', {}, 'Choose files')),
+      !touch && h('button', { class: 'btn sand', onclick: () => folderInput.click() }, h('span', {}, 'Choose a folder')),
+    ),
+    filesInput,
+    folderInput,
+  );
 }

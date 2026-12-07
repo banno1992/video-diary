@@ -27,6 +27,17 @@ function dateFromName(name = '') {
   return isNaN(date) || date.getMonth() !== +mo - 1 ? null : date;
 }
 
+// For files you've named yourself ("20250131.mp4", "20250131_02.jpg"): the date
+// from the name, with the number after it kept as minutes past noon so several
+// files from one day stay in order.
+export function dateFromOwnName(name = '') {
+  const date = dateFromName(name);
+  if (!date) return null;
+  const seq = name.match(/20\d\d[-_.]?[01]\d[-_.]?[0-3]\d[-_ .(]+(\d{1,3})\)?(?:\.[^.]+)?$/);
+  if (seq && date.getHours() === 12 && date.getMinutes() === 0) date.setMinutes(Math.min(59, Number(seq[1])));
+  return date;
+}
+
 async function photoDate(file) {
   try {
     const exif = await exifr.parse(file, ['DateTimeOriginal', 'CreateDate', 'ModifyDate']);
@@ -214,7 +225,9 @@ export function importSummary(added) {
 }
 
 // Adds files to the inbox. Returns the new inbox items.
-export async function importFiles(files, { onProgress } = {}) {
+// nameFirst: trust a date in the file name over the file's own metadata
+// (for files that were renamed by date before importing).
+export async function importFiles(files, { onProgress, nameFirst = false } = {}) {
   const added = [];
   // Photo names in this batch, so an iPhone Live Photo's .MOV can be marked as "live".
   const base = (n) => (n || '').replace(/\.[^.]+$/, '').toLowerCase();
@@ -239,8 +252,10 @@ export async function importFiles(files, { onProgress } = {}) {
       const video = isVideo(file);
       const live = !!file.isMotion || (video && photoNames.has(base(file.name)));
       let date = file.takenAtHint ? new Date(file.takenAtHint) : null;
+      let dateFrom = date ? 'photo' : null;
+      if (!date && nameFirst) { date = dateFromOwnName(file.name); if (date) dateFrom = 'name'; }
       if (!video) {
-        date = date || (await photoDate(file));
+        if (!date) { date = await photoDate(file); if (date) dateFrom = 'metadata'; }
         // Pull out the moving part of a Motion / Live Photo as its own item.
         const motion = await extractMotionVideo(file).catch(() => null);
         if (motion) {
@@ -251,10 +266,12 @@ export async function importFiles(files, { onProgress } = {}) {
         file = await readablePhoto(file);
       }
       const info = video ? await videoInfo(file) : await photoInfo(file);
-      date = date ||
-        (video ? info.date || photoDates.get(base(file.name)) : null) ||
-        dateFromName(file.name) ||
-        (file.lastModified ? new Date(file.lastModified) : new Date());
+      if (!date && video && (info.date || photoDates.get(base(file.name)))) {
+        date = info.date || photoDates.get(base(file.name));
+        dateFrom = 'metadata';
+      }
+      if (!date) { date = dateFromName(file.name); if (date) dateFrom = 'name'; }
+      if (!date) { date = file.lastModified ? new Date(file.lastModified) : new Date(); dateFrom = 'file'; }
       if (!video) photoDates.set(base(file.name), date);
       const item = {
         live,
@@ -270,6 +287,7 @@ export async function importFiles(files, { onProgress } = {}) {
         thumb: info.thumb,
         blob: file,
         fp,
+        dateFrom,
         addedAt: Date.now(),
       };
       if (fp) known.set(fp, item);
