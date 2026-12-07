@@ -144,3 +144,7 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - `P.onChange(clearPreview)` frees it as soon as anything in the project changes. Being memory-only, it is also gone when the app closes. Nothing is downloaded or saved.
   - Pressing Watch again for the same range just replays it.
   - `exportView` now returns `{ el, cleanup }`.
+
+## 16. Preview player without side bars (Claude, 7 Dec 2026)
+
+- `src/views/export.js` / `src/styles.css`: the preview `<video>` box now has the film's exact shape. It gets an inline `aspect-ratio` of settings width / height, a width of `min(100%, 360px, 70vh × 9/16)`, `height: auto` and `object-fit: cover`. Previously, width 100% combined with `max-height: 70vh` gave a box wider than the video, which showed as thin black bars down both sides.

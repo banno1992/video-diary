@@ -140,6 +140,8 @@ export async function exportView() {
     const [a, b] = range();
     const same = preview.from === a && preview.to === b;
     const video = h('video', { class: 'result-video', controls: true, playsInline: true, src: preview.url });
+    // Box exactly the film's shape, so there are no bars down the sides.
+    video.style.aspectRatio = `${s.width} / ${s.height}`;
     if (autoplay) video.autoplay = true;
     fill(player,
       h('div', { class: 'card stack-sm player-card' },
