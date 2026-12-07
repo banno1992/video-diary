@@ -1,20 +1,49 @@
 // "Best moments": finds up to 3 seconds in a video worth keeping, weighting
 // smiles and laughter highest, and remembers them so the day editor can show
-// them straight away. The scan itself runs in a worker (moments.worker.js);
-// videos are scanned in the background as soon as they are imported.
+// them straight away. The same pass saves the filmstrip stills, so the
+// scrubber is ready instantly too. The scan runs in a worker
+// (moments.worker.js); videos are scanned in the background on import.
 import * as db from './db.js';
 
-const VERSION = 3; // bump when the scoring changes, so old results are re-scanned
+const VERSION = 4; // bump when the scoring changes, so old results are re-scanned
 const key = (id) => `moments:${id}`;
+const stripKey = (id) => `strip:${id}`;
+const ready = new Set(); // ids with saved results (this session)
+const announce = (id, state) => window.dispatchEvent(new CustomEvent('vd-moments', { detail: { id, state } }));
 
 // How many moments to look for: under 20 s → 1, 20–30 s → 2, 30 s and over → 3.
 export const momentCount = (duration) => (duration >= 30 ? 3 : duration >= 20 ? 2 : 1);
 
 export async function getMoments(id) {
   const m = id ? await db.get('kv', key(id)).catch(() => null) : null;
-  return m && m.v === VERSION ? m : null;
+  if (m && m.v === VERSION) { ready.add(id); return m; }
+  return null;
 }
-export const forgetMoments = (id) => db.del('kv', key(id)).catch(() => {});
+export function forgetMoments(id) {
+  ready.delete(id);
+  db.del('kv', stripKey(id)).catch(() => {});
+  return db.del('kv', key(id)).catch(() => {});
+}
+
+/** Saved filmstrip stills for an inbox video: { aspect, frames: [{ t, bmp }] } or null. */
+export async function loadStrip(id) {
+  const s = id ? await db.get('kv', stripKey(id)).catch(() => null) : null;
+  if (!s || s.v !== VERSION || !s.blobs?.length) return null;
+  try {
+    const bmps = await Promise.all(s.blobs.map((b) => createImageBitmap(b)));
+    return { aspect: s.aspect, frames: bmps.map((bmp, i) => ({ t: s.times[i], bmp })) };
+  } catch {
+    return null;
+  }
+}
+
+/** 'ready' | 'scanning' | 'queued' | null, for the inbox tiles. */
+export function scanState(id) {
+  if (ready.has(id)) return 'ready';
+  if (running.has(id)) return 'scanning';
+  if (queue.includes(id)) return 'queued';
+  return null;
+}
 
 // ---------- the worker ----------
 let worker = null;
@@ -30,7 +59,7 @@ function getWorker() {
     if (type === 'progress') job.onProgress(e.data.p, e.data.stage);
     else {
       pending.delete(id);
-      if (type === 'done') job.resolve(e.data.result);
+      if (type === 'done') job.resolve({ ...e.data.result, strip: e.data.strip });
       else job.reject(new Error(e.data.message));
     }
   };
@@ -69,13 +98,18 @@ function scan(id, blob, duration, save) {
       for (const fn of job.listeners) fn(p, job.started, job.stage);
     };
     job.promise = runInWorker(id, blob, duration, report)
-      .then(async (m) => {
-        m = { v: VERSION, ...m };
-        if (save) await db.put('kv', key(id), m).catch(() => {});
+      .then(async ({ strip, ...rest }) => {
+        const m = { v: VERSION, ...rest };
+        if (save) {
+          if (strip?.blobs?.length) await db.put('kv', stripKey(id), { v: VERSION, ...strip }).catch(() => {});
+          await db.put('kv', key(id), m).catch(() => {});
+          ready.add(id);
+        }
         return m;
       })
-      .finally(() => running.delete(id));
+      .finally(() => { running.delete(id); announce(id, ready.has(id) ? 'ready' : null); });
     running.set(id, job);
+    announce(id, 'scanning');
   }
   return job;
 }
@@ -108,7 +142,7 @@ let busy = false;
 
 export function queueMoments(items) {
   for (const it of items) {
-    if (it && it.kind === 'video' && it.id && !queue.includes(it.id)) queue.push(it.id);
+    if (it && it.kind === 'video' && it.id && !queue.includes(it.id)) { queue.push(it.id); announce(it.id, 'queued'); }
   }
   pump();
 }

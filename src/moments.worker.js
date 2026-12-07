@@ -14,6 +14,7 @@ const LAUGH = /laugh|giggle|chuckle|chortle|snicker/i;
 const CRY = /cry|sob|whimper|wail/i; // not screams: happy shrieks are common
 const FRAME = 480; // longest side of frames given to the face model, px
 const SMALL = 48; // size used for movement/sharpness, px
+const STRIP = 240; // longest side of the filmstrip stills saved for the day editor, px
 
 let base = './mediapipe/';
 let faces = null, sounds = null; // promises, loaded once
@@ -93,23 +94,35 @@ async function scanPictures(blob, duration, progress, useFaces) {
     const sink = new CanvasSink(track, { width: fw, height: fh, fit: 'fill' });
     const model = useFaces ? await faceModel().catch((err) => { console.warn('Face model unavailable', err); return null; }) : null;
     const first = await track.getFirstTimestamp();
-    const every = Math.max(0.25, duration / 240);
+    // Same spacing as the filmstrip (0.2 s, fewer for long videos), so its stills
+    // can be saved too. The face model looks at no more than ~200 of them.
+    const every = Math.max(0.2, duration / 400);
+    const faceEvery = Math.max(0.25, duration / 200);
     const times = [];
     for (let t = 0; t < duration; t += every) times.push(first + t);
-    let n = 0;
+    const ss = STRIP / Math.max(fw, fh);
+    const sc = new OffscreenCanvas(Math.round(fw * ss), Math.round(fh * ss));
+    const scx = sc.getContext('2d');
+    const strip = { aspect: w / h, times: [], blobs: [] };
+    let n = 0, nextFace = 0, last = { smile: 0, face: 0 };
     for await (const wc of sink.canvasesAtTimestamps(times)) {
       n++;
       if (!wc) continue;
-      const f = { t: wc.timestamp - first, ...motionAndSharpness(wc.canvas, fw, fh), smile: 0, face: 0 };
-      if (model) {
+      const t = wc.timestamp - first;
+      const f = { t, ...motionAndSharpness(wc.canvas, fw, fh), ...last };
+      if (model && t >= nextFace) {
+        nextFace = t + faceEvery * 0.999;
         const bmp = await createImageBitmap(wc.canvas);
-        try { Object.assign(f, smileOf(model.detect(bmp))); } catch { /* skip this frame */ }
+        try { last = smileOf(model.detect(bmp)); Object.assign(f, last); } catch { /* skip this frame */ }
         bmp.close();
       }
       out.push(f);
+      scx.drawImage(wc.canvas, 0, 0, sc.width, sc.height);
+      strip.times.push(t);
+      strip.blobs.push(await sc.convertToBlob({ type: 'image/jpeg', quality: 0.6 }));
       if (n % 4 === 0) progress(n / times.length);
     }
-    return { frames: out, faces: !!model };
+    return { frames: out, faces: !!model, strip };
   } finally {
     input.dispose?.();
   }
@@ -245,6 +258,7 @@ self.onmessage = async (e) => {
     self.postMessage({
       type: 'done', id,
       result: { duration, moments, audio, smart: !!(pics.faces && (sound ? sound.sounds : true)) },
+      strip: pics.strip || null,
     });
   } catch (err) {
     self.postMessage({ type: 'error', id, message: String(err?.message || err) });

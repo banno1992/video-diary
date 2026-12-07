@@ -8,6 +8,7 @@ import { appState } from '../state.js';
 import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog, fmtTime } from '../ui.js';
 import { icon } from '../icons.js';
 import { fromKey, monthName, weekdayName } from '../dates.js';
+import { scanState, getMoments } from '../moments.js';
 
 export function dayLabel(key) {
   const d = fromKey(key);
@@ -75,12 +76,39 @@ export function importButtons(onAdded, { compact = false } = {}) {
   );
 }
 
+// Small corner mark on a video tile: spinner while its best moments and
+// filmstrip are being prepared in the background, ✨ once they're ready.
+export function scanBadge(state) {
+  if (state === 'ready') return h('span', { class: 'badge-tr scan-ready', title: 'Best moments ready' }, '✨');
+  if (state === 'scanning' || state === 'queued') {
+    return h('span', { class: 'badge-tr scan-busy', title: state === 'scanning' ? 'Finding best moments…' : 'Waiting to be scanned' },
+      h('span', { class: 'job-spinner' }));
+  }
+  return null;
+}
+
+// Keeps the corner marks of tiles inside `root` up to date. Returns a cleanup.
+export function watchScanBadges(root) {
+  const onScan = (e) => {
+    const { id, state } = e.detail;
+    for (const tile of root.querySelectorAll(`.tile[data-id="${id}"]`)) {
+      tile.querySelector('.badge-tr')?.remove();
+      const b = scanBadge(state);
+      if (b) tile.append(b);
+    }
+  };
+  window.addEventListener('vd-moments', onScan);
+  return () => window.removeEventListener('vd-moments', onScan);
+}
+
 export function thumbTile(item, { selected = false, used = false, onclick, badgeText = null } = {}) {
   return h('button', {
     class: `tile${selected ? ' selected' : ''}${used ? ' used' : ''}`,
+    'data-id': item.id,
     onclick,
     title: item.name,
   },
+  item.kind === 'video' ? scanBadge(scanState(item.id)) : null,
   item.thumb ? h('img', { src: objectUrl(item.thumb), alt: '', loading: 'lazy' }) : h('span', { class: 'small muted' }, item.kind),
   item.kind === 'video' ? h('span', { class: 'badge-tl' }, `${item.live ? 'LIVE ' : '▶ '}${item.duration < 10 ? item.duration.toFixed(1) + 's' : fmtTime(item.duration)}`) : null,
   badgeText ? h('span', { class: 'badge-bl' }, badgeText) : null,
@@ -121,6 +149,8 @@ function unusedOnFilledDays(items, used) {
 
 export async function inboxView() {
   let items = await M.inboxItems();
+  // Learn which videos already have their best moments saved (for the ✨ marks).
+  await Promise.all(items.filter((i) => i.kind === 'video').map((i) => getMoments(i.id)));
   let filter = 'waiting'; // 'waiting' | 'all' | 'used'
   let selecting = false;
   const selected = new Set();
@@ -337,5 +367,6 @@ export async function inboxView() {
     if (files.length) onAdded(await importWithProgress(files));
   });
 
-  return el;
+  const unwatch = watchScanBadges(el);
+  return { el, cleanup: unwatch };
 }

@@ -12,8 +12,8 @@ import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, 
 import { createScrubber } from '../scrubber.js';
 import { buildLoop, startLoopAudio } from '../loopcache.js';
 import * as J from '../jobs.js';
-import { momentsFor, getMoments, momentCount } from '../moments.js';
-import { thumbTile, importWithProgress, dayLabel, usedSourceIds, clearUnusedForDay } from './inbox.js';
+import { momentsFor, getMoments, momentCount, loadStrip } from '../moments.js';
+import { thumbTile, importWithProgress, dayLabel, usedSourceIds, clearUnusedForDay, watchScanBadges } from './inbox.js';
 
 const PW = 540, PH = 960; // preview canvas size (half of 1080x1920)
 const MAX_PHOTOS = 4;
@@ -485,9 +485,10 @@ export async function dayView(key, params) {
     st.momentsScan = null;
     if (!isCut) {
       await loadMoments(blob, sourceId, suggest);
-      if (st.videoBlob !== blob) return;
+      const cached = sourceId ? await loadStrip(sourceId) : null;
+      if (st.videoBlob !== blob) { for (const f of cached?.frames || []) f.bmp.close(); return; }
       scrubber = createScrubber({
-        blob, duration: st.duration, start: st.start,
+        blob, duration: st.duration, start: st.start, cached,
         onScrub: (t) => {
           st.userMoved = true;
           st.start = t;
@@ -1065,9 +1066,11 @@ export async function dayView(key, params) {
     }
   });
 
+  const unwatchScan = watchScanBadges(el);
   return {
     el,
     cleanup: () => {
+      unwatchScan();
       appState.beforeRoute = null;
       stopPlay();
       dropLoop();

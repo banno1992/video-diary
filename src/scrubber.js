@@ -8,7 +8,9 @@ const STRIP_H = 58;
 const FRAME_MAX = 240; // longest side of the cached frames, px
 const MAX_FRAMES = 400;
 
-export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScrub, onCommit, onFrames, onProgress }) {
+// `cached` ({ aspect, frames }) are stills saved when the video was imported:
+// with them the strip is ready at once and nothing needs decoding.
+export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScrub, onCommit, onFrames, onProgress, cached = null }) {
   const frames = []; // sorted { t, bmp }
   let aspect = 16 / 9;
   let startT = start;
@@ -148,7 +150,12 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
   ro.observe(bar);
 
   // ---------- background decoding ----------
-  (async () => {
+  if (cached?.frames?.length) {
+    aspect = cached.aspect || aspect;
+    for (const f of cached.frames) frames.push(f);
+    drawStrip();
+    queueMicrotask(() => { if (!disposed) { onProgress?.(1); onFrames?.(frames); } });
+  } else (async () => {
     const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
     try {
       const track = await input.getPrimaryVideoTrack();

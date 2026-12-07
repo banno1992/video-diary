@@ -123,3 +123,11 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 - **`public/sw.js`**: the cache is now `video-diary-v4`. A separate `video-diary-models-v1` cache (cache-first) holds the mediapipe wasm and the model files, and it is not deleted when `CACHE` is bumped.
 - **Day editor:** the moment chips show 😊 / 😂. The scanning text shows "Getting smile & laugh detection ready (first time only)…" while the models load. Under "From <day>", a filled day shows **"Clear N unused from this day"**, which keeps whatever is selected in the editor.
 - **Inbox:** each filled day's group has **"Clear N unused"**, and the toolbar has **"Clear N unused on filled days"**. Both confirm first. The shared helper is `clearUnusedForDay(key, { keep })` in `views/inbox.js`.
+
+## 13. Filmstrip stills prepared on import too, and scan marks on tiles (Claude, 7 Dec 2026)
+
+- `src/moments.worker.js`: the background scan now samples frames at the filmstrip's spacing (`max(0.2 s, duration / 400)`). It saves a 240 px JPEG still of every frame, and the result message carries `strip: { aspect, times, blobs }`. The face model still looks at no more than about 200 frames (`faceEvery`); the frames in between reuse the last smile value.
+- `src/moments.js`: `VERSION` is now 4, so everything is re-scanned once to get stills. Stills are saved in `kv` as `strip:<inboxId>`, and `loadStrip(id)` returns `{ aspect, frames: [{ t, bmp }] }`. `forgetMoments()` deletes them too. `scanState(id)` returns `'ready'`, `'scanning'`, `'queued'` or `null`, and `vd-moments` window events (`{ id, state }`) fire on changes. Storage cost is roughly 300 KB of stills for a 36 s video.
+- `src/scrubber.js`: a new `cached` option. Given the saved stills, it draws them at once and skips both decoding passes.
+- `src/views/day.js`: `loadVideo()` passes `loadStrip(sourceId)` to the scrubber. If no stills are saved yet, the scrubber decodes the video itself as before.
+- `src/views/inbox.js`: `thumbTile()` has `data-id` and a top-right `.badge-tr` mark: a spinner while queued or scanning, ✨ when ready. `watchScanBadges(root)` keeps these marks live and is used by the inbox and the day editor. `inboxView` now returns `{ el, cleanup }`.
