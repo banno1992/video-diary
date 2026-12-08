@@ -4,10 +4,11 @@
 import * as M from '../media.js';
 import * as G from '../google.js';
 import * as P from '../project.js';
+import * as J from '../jobs.js';
 import { appState } from '../state.js';
-import { h, fill, toast, errorToast, progressDialog, backgroundProgress, keepAwake, objectUrl, confirmDialog, dateDialog, fmtTime, watchPicker } from '../ui.js';
+import { h, fill, toast, errorToast, progressDialog, backgroundProgress, keepAwake, objectUrl, confirmDialog, dateDialog, fmtTime, fmtBytes, watchPicker } from '../ui.js';
 import { icon } from '../icons.js';
-import { fromKey, toKey, monthName, weekdayName } from '../dates.js';
+import { fromKey, toKey, addDays, monthName, weekdayName } from '../dates.js';
 import { scanState, getMoments } from '../moments.js';
 
 export function dayLabel(key) {
@@ -220,23 +221,160 @@ export async function clearUnusedForDay(key, { keep = [] } = {}) {
   return extra.length;
 }
 
-// All unused uploads on days that are already filled.
-function unusedOnFilledDays(items, used) {
-  return items.filter((i) => !i.undated && !used.has(i.id) && P.getDay(i.dayKey));
+function shortDay(key) {
+  const d = fromKey(key);
+  return `${d.getDate()} ${monthName(d.getMonth(), true)}`;
+}
+
+function diaryBounds() {
+  if (!P.isSetUp()) return null;
+  const { startDate, length } = P.get().settings;
+  return { startDate, lastDay: addDays(startDate, (length || 365) - 1) };
+}
+
+function isInDiaryRange(key, bounds = diaryBounds()) {
+  if (!bounds) return true;
+  return key >= bounds.startDate && key <= bounds.lastDay;
+}
+
+function emptyAdjacentDays(key, bounds = diaryBounds()) {
+  if (!bounds) return [];
+  return [addDays(key, -1), addDays(key, 1)]
+    .filter((k) => k >= bounds.startDate && k <= bounds.lastDay && !P.getDay(k) && !J.isPending(k));
+}
+
+function openInboxPreviewModal(item, { isUsed, inRange, emptyAdj, onChanged }) {
+  const mediaUrl = URL.createObjectURL(item.blob);
+  let closed = false;
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener('keydown', onKey);
+    const vid = modal.querySelector('video');
+    vid?.pause?.();
+    vid?.removeAttribute('src');
+    URL.revokeObjectURL(mediaUrl);
+    modal.remove();
+  };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  window.addEventListener('keydown', onKey);
+
+  const metaParts = [
+    item.name || (item.kind === 'video' ? 'Video clip' : 'Photo'),
+    item.kind === 'video' ? (item.duration < 10 ? `${item.duration.toFixed(1)}s` : fmtTime(item.duration)) : null,
+    item.blob?.size ? fmtBytes(item.blob.size) : null,
+  ].filter(Boolean).join(' · ');
+
+  const statusBadge = isUsed
+    ? h('span', { class: 'pill-badge sage' }, 'Used in diary ✓')
+    : !inRange
+      ? h('span', { class: 'pill-badge lavender' }, 'Outside diary dates')
+      : h('span', { class: 'pill-badge apricot' }, 'Spare take');
+
+  const mediaEl = item.kind === 'video'
+    ? h('video', { class: 'inbox-preview-media', controls: true, playsInline: true, autoplay: true, src: mediaUrl })
+    : h('img', { class: 'inbox-preview-media', src: mediaUrl, alt: item.name || '' });
+  if (item.kind === 'video') mediaEl.setAttribute('playsinline', '');
+
+  const dayHasMoment = !!P.getDay(item.dayKey) || J.isPending(item.dayKey);
+
+  const modal = h('div', {
+    class: 'sheet-modal-backdrop',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': dayLabel(item.dayKey),
+    onclick: (e) => { if (e.target === modal) close(); },
+  },
+  h('div', { class: 'sheet-modal inbox-preview-sheet' },
+    h('div', { class: 'sheet-handle' }),
+    h('div', { class: 'row between', style: { alignItems: 'flex-start' } },
+      h('div', { style: { minWidth: '0' } },
+        h('div', { class: 'row wrap', style: { gap: '6px' } },
+          h('h3', {}, dayLabel(item.dayKey)),
+          statusBadge,
+        ),
+        h('p', { class: 'muted small', style: { marginTop: '2px', wordBreak: 'break-word' } }, metaParts),
+      ),
+      h('button', { class: 'icon-ghost', 'aria-label': 'Close', onclick: close }, icon('close', 18)),
+    ),
+    h('div', { class: 'inbox-preview-stage' }, mediaEl),
+    h('div', { class: 'stack-xs' },
+      !isUsed && emptyAdj.map((adjKey) => h('a', {
+        class: 'btn primary full',
+        href: `#/day/${adjKey}?pick=${item.id}`,
+        onclick: () => close(),
+      }, icon('sparkle', 15), h('span', {}, `Use for empty ${shortDay(adjKey)} ›`))),
+      (inRange || dayHasMoment) && (isUsed
+        ? h('a', {
+          class: 'btn sand full',
+          href: `#/day/${item.dayKey}`,
+          onclick: () => close(),
+        }, h('span', {}, `Open ${shortDay(item.dayKey)} in editor ›`))
+        : h('a', {
+          class: `btn ${emptyAdj.length ? 'sand' : 'primary'} full`,
+          href: `#/day/${item.dayKey}?pick=${item.id}`,
+          onclick: () => close(),
+        }, h('span', {}, dayHasMoment ? `Use for ${shortDay(item.dayKey)} instead ›` : `Use for ${shortDay(item.dayKey)} ›`))),
+      h('div', { class: 'row between wrap', style: { paddingTop: '4px' } },
+        h('button', {
+          class: 'btn small sand',
+          onclick: async () => {
+            const thumbUrl = item.thumb ? URL.createObjectURL(item.thumb) : null;
+            let newKey = null;
+            try {
+              newKey = await dateDialog('Move this item to another day:', { value: item.dayKey, image: thumbUrl });
+            } finally {
+              if (thumbUrl) URL.revokeObjectURL(thumbUrl);
+            }
+            if (!newKey || newKey === item.dayKey) return;
+            await M.setItemDates([item.id], newKey);
+            close();
+            toast(`Moved to ${shortDay(newKey)}`);
+            await onChanged();
+          },
+        }, icon('calendar', 14), h('span', {}, 'Move to date…')),
+        h('button', {
+          class: 'btn small danger',
+          onclick: async () => {
+            if (!(await confirmDialog(
+              `Remove "${item.name || 'this item'}" from this device's inbox?${isUsed ? ' Your saved 1-second day stays intact.' : ''}`,
+              'Remove',
+              { danger: true, title: 'Remove from inbox' },
+            ))) return;
+            await M.removeInbox(item.id);
+            close();
+            toast('Removed from inbox');
+            await onChanged();
+          },
+        }, icon('trash', 14), h('span', {}, 'Remove from inbox')),
+      ),
+    ),
+  ));
+
+  document.body.append(modal);
 }
 
 export async function inboxView() {
   let items = await M.inboxItems();
   // Learn which videos already have their best moments saved (for the ✨ marks).
   await Promise.all(items.filter((i) => i.kind === 'video').map((i) => getMoments(i.id)));
-  let filter = 'waiting'; // 'waiting' | 'all' | 'used'
+  let filter = 'toFill'; // 'toFill' | 'extras' | 'used' | 'all'
+  let sortOrder = localStorage.getItem('inboxSort') === 'asc' ? 'asc' : 'desc';
   let selecting = false;
   const selected = new Set();
-  const list = h('div', { class: 'inbox-groups' });
+  const collapsedMonths = new Set();
+  const list = h('div', { class: 'inbox-months' });
   const toolbar = h('div', { class: 'inbox-bar' });
   const tipHost = h('div');
 
   const heroSub = h('p', { class: 'hero-sub' }, '');
+  const reloadItems = async () => {
+    items = await M.inboxItems();
+    await appState.refreshInboxCount();
+    window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
+    render();
+  };
   const onAdded = async (added) => {
     if (added.length) {
       items = await M.inboxItems();
@@ -280,19 +418,39 @@ export async function inboxView() {
 
   function render() {
     const used = usedSourceIds();
-    const waitingItems = items.filter((i) => !used.has(i.id));
-    const usedItems = items.filter((i) => used.has(i.id));
-    heroSub.textContent = `${waitingItems.length} waiting · ${usedItems.length} already used`;
+    const bounds = diaryBounds();
+    const isDayFilled = (k) => !!P.getDay(k) || J.isPending(k);
 
-    // If waiting is empty on initial view but used exists, gently fall back to all when switching
-    const shown = filter === 'waiting' ? waitingItems : filter === 'used' ? usedItems : items;
+    const toFillItems = [];
+    const extraItems = [];
+    const usedItems = [];
+    for (const it of items) {
+      if (used.has(it.id)) {
+        usedItems.push(it);
+      } else if (it.undated || (isInDiaryRange(it.dayKey, bounds) && !isDayFilled(it.dayKey))) {
+        toFillItems.push(it);
+      } else {
+        extraItems.push(it);
+      }
+    }
+
+    heroSub.textContent = `${toFillItems.length} to fill · ${extraItems.length} extra${extraItems.length === 1 ? '' : 's'} · ${usedItems.length} used`;
+
+    const shown = filter === 'toFill'
+      ? toFillItems
+      : filter === 'extras'
+        ? extraItems
+        : filter === 'used'
+          ? usedItems
+          : items;
 
     fill(toolbar,
       h('div', { class: 'seg-tabs', role: 'tablist' },
         [
-          ['waiting', `Waiting (${waitingItems.length})`],
-          ['all', `All (${items.length})`],
+          ['toFill', `To fill (${toFillItems.length})`],
+          ['extras', `Extras (${extraItems.length})`],
           ['used', `Used (${usedItems.length})`],
+          ['all', `All (${items.length})`],
         ].map(([id, lbl]) => h('button', {
           role: 'tab',
           'aria-selected': String(filter === id),
@@ -300,40 +458,17 @@ export async function inboxView() {
           onclick: () => { filter = id; selected.clear(); render(); },
         }, lbl)),
       ),
-      h('div', { class: 'row wrap' },
-        !selecting && unusedOnFilledDays(items, used).length > 0 && h('button', {
-          class: 'btn small',
-          onclick: async () => {
-            const extra = unusedOnFilledDays(items, used);
-            if (!(await confirmDialog(
-              `Remove ${extra.length} upload${extra.length === 1 ? '' : 's'} that ${extra.length === 1 ? "isn't" : "aren't"} being used, from days that are already filled? Those days keep their saved moment.`,
-              `Remove ${extra.length}`,
-              { title: 'Clear unused', danger: true },
-            ))) return;
-            for (const it of extra) await M.removeInbox(it.id);
-            const gone = new Set(extra.map((i) => i.id));
-            items = items.filter((i) => !gone.has(i.id));
-            await appState.refreshInboxCount();
-            toast(`Cleared ${extra.length} unused upload${extra.length === 1 ? '' : 's'}`);
+      items.length > 0 && h('div', { class: 'row wrap' },
+        !selecting && h('button', {
+          class: 'btn small sand',
+          title: 'Change date sort order',
+          onclick: () => {
+            sortOrder = sortOrder === 'desc' ? 'asc' : 'desc';
+            localStorage.setItem('inboxSort', sortOrder);
             render();
           },
-        }, icon('trash', 14), h('span', {}, `Clear ${unusedOnFilledDays(items, used).length} unused on filled days`)),
-        usedItems.length > 0 && !selecting && h('button', {
-          class: 'btn small',
-          onclick: async () => {
-            if (!(await confirmDialog(
-              `Remove ${usedItems.length} used original${usedItems.length === 1 ? '' : 's'} from this device? Days that already use them keep their saved clip or photo.`,
-              'Remove used',
-              { title: 'Clean up inbox' },
-            ))) return;
-            for (const it of usedItems) await M.removeInbox(it.id);
-            items = items.filter((i) => !used.has(i.id));
-            await appState.refreshInboxCount();
-            toast(`Cleared ${usedItems.length} used item${usedItems.length === 1 ? '' : 's'}`);
-            render();
-          },
-        }, icon('trash', 14), h('span', {}, `Clear ${usedItems.length} used`)),
-        items.length > 0 && h('button', {
+        }, sortOrder === 'desc' ? 'Newest ↓' : 'Oldest ↑'),
+        h('button', {
           class: `btn small${selecting ? ' primary' : ''}`,
           onclick: () => { selecting = !selecting; selected.clear(); render(); },
         }, selecting ? 'Done' : 'Select'),
@@ -345,8 +480,7 @@ export async function inboxView() {
             await M.setItemDates([...selected], key);
             selected.clear();
             selecting = false;
-            items = await M.inboxItems();
-            render();
+            await reloadItems();
           },
         }, icon('calendar', 14), h('span', {}, 'Set date')),
         selecting && selected.size > 0 && h('button', {
@@ -355,17 +489,56 @@ export async function inboxView() {
             if (!(await confirmDialog(
               `Remove ${selected.size} item${selected.size === 1 ? '' : 's'} from this device's inbox? Days that already use them keep their saved clip or photo.`,
               'Remove',
-              { danger: true },
+              { danger: true, title: 'Remove selected' },
             ))) return;
             for (const id of selected) await M.removeInbox(id);
             items = items.filter((i) => !selected.has(i.id));
             selected.clear();
             await appState.refreshInboxCount();
+            window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
             render();
           },
         }, `Remove ${selected.size}`),
       ),
     );
+
+    if (!shown.length) {
+      if (!items.length) {
+        fill(list,
+          h('div', { class: 'card empty-card' },
+            h('div', { class: 'empty-ico' }, icon('inbox', 24)),
+            h('h3', {}, 'Your inbox is empty'),
+            h('p', { class: 'muted small' }, 'Add photos or videos from your device, or share directly from Google Photos.'),
+            importButtons(onAdded),
+          ),
+        );
+        return;
+      }
+      if (filter === 'toFill') {
+        fill(list,
+          h('div', { class: 'card empty-card' },
+            h('div', { class: 'empty-ico' }, icon('inbox', 24)),
+            h('h3', {}, 'All caught up ✓'),
+            h('p', { class: 'muted small' }, 'Every day with uploads is filled and dated. Spare alternate takes stay safely in Extras in case a neighbouring day needs one.'),
+            h('div', { class: 'row center wrap' },
+              extraItems.length > 0 && h('button', { class: 'btn small sand', onclick: () => { filter = 'extras'; render(); } }, `View ${extraItems.length} extra${extraItems.length === 1 ? '' : 's'}`),
+              usedItems.length > 0 && h('button', { class: 'btn small sand', onclick: () => { filter = 'used'; render(); } }, `View ${usedItems.length} used`),
+            ),
+          ),
+        );
+        return;
+      }
+      fill(list,
+        h('div', { class: 'card empty-card' },
+          h('div', { class: 'empty-ico' }, icon('inbox', 24)),
+          h('h3', {}, filter === 'extras' ? 'No spare extras' : 'No used items yet'),
+          h('p', { class: 'muted small' }, filter === 'extras'
+            ? 'Unused alternate takes from filled days appear here — handy for borrowing on empty neighbouring days.'
+            : 'Originals currently used in your saved diary days appear here.'),
+        ),
+      );
+      return;
+    }
 
     const groups = new Map();
     const undated = shown.filter((i) => i.undated);
@@ -375,29 +548,20 @@ export async function inboxView() {
       groups.get(it.dayKey).push(it);
     }
 
-    if (!shown.length) {
-      fill(list,
-        h('div', { class: 'card empty-card' },
-          h('div', { class: 'empty-ico' }, icon('inbox', 24)),
-          h('h3', {}, items.length ? 'All caught up' : 'Your inbox is empty'),
-          h('p', { class: 'muted small' }, items.length
-            ? 'Every clip in your inbox has already been used. Switch to "All" or "Used" to review them.'
-            : 'Add photos or videos from your device, or share directly from Google Photos.'),
-          !items.length && importButtons(onAdded),
-        ),
-      );
-      return;
-    }
-
     const setOne = async (it) => {
-      const key = await dateDialog(`${it.name || 'This item'} has no date saved in it. Which day was it taken?`,
-        { value: toKey(new Date(it.takenAt)), image: it.thumb ? objectUrl(it.thumb) : null });
+      const thumbUrl = it.thumb ? URL.createObjectURL(it.thumb) : null;
+      let key = null;
+      try {
+        key = await dateDialog(`${it.name || 'This item'} has no date saved in it. Which day was it taken?`,
+          { value: toKey(new Date(it.takenAt)), image: thumbUrl });
+      } finally {
+        if (thumbUrl) URL.revokeObjectURL(thumbUrl);
+      }
       if (!key) return;
       await M.setItemDates([it.id], key);
-      items = await M.inboxItems();
-      await appState.refreshInboxCount();
-      render();
+      await reloadItems();
     };
+
     const undatedCard = undated.length > 0 && h('section', { class: 'card group-card undated' },
       h('div', { class: 'group-head' },
         h('div', { class: 'row' },
@@ -423,45 +587,95 @@ export async function inboxView() {
       }))),
     );
 
-    fill(list,
-      undatedCard,
-      ...[...groups].map(([key, its]) => {
-        const dayFilled = !!P.getDay(key);
-        const spare = dayFilled ? items.filter((i) => i.dayKey === key && !used.has(i.id)).length : 0;
-        return h('section', { class: 'card group-card' },
-          h('div', { class: 'group-head' },
-            h('div', { class: 'row' },
-              h('span', { class: `status-dot ${dayFilled ? 'sage' : 'apricot'}` }),
+    function renderDayCard(key, its) {
+      const dayFilled = isDayFilled(key);
+      const inRange = isInDiaryRange(key, bounds);
+      const spareItems = its.filter((i) => !used.has(i.id));
+      const emptyAdj = (dayFilled || !inRange) && spareItems.length > 0 ? emptyAdjacentDays(key, bounds) : [];
+
+      return h('section', { class: 'card group-card' },
+        h('div', { class: 'group-head' },
+          h('div', { class: 'row wrap', style: { gap: '8px' } },
+            h('div', { class: 'row', style: { gap: '8px' } },
+              h('span', { class: `status-dot ${dayFilled ? 'sage' : inRange ? 'apricot' : 'sage'}` }),
               h('h3', {}, dayLabel(key)),
             ),
-            !selecting && h('div', { class: 'row' },
-              spare > 0 && h('button', {
-                class: 'link-btn muted',
-                onclick: async () => {
-                  if (!(await clearUnusedForDay(key))) return;
-                  items = await M.inboxItems();
-                  render();
-                },
-              }, icon('trash', 13), h('span', {}, `Clear ${spare} unused`)),
-              h('a', {
-                class: `pill-cta ${dayFilled ? 'sage' : 'apricot'}`,
-                href: `#/day/${key}`,
-              }, dayFilled ? 'Filled ✓' : 'Pick second ›'),
-            ),
+            !inRange && !dayFilled && h('span', { class: 'pill-badge lavender' }, 'Outside dates'),
           ),
-          // within a day, oldest first (so 20250131_01 comes before _02)
-          h('div', { class: 'tiles' }, [...its].sort((x, y) => x.takenAt - y.takenAt).map((it) => thumbTile(it, {
+          !selecting && h('div', { class: 'row wrap', style: { justifyContent: 'flex-end', gap: '6px' } },
+            emptyAdj.map((adjKey) => h('a', {
+              class: 'pill-cta apricot',
+              href: spareItems.length === 1 ? `#/day/${adjKey}?pick=${spareItems[0].id}` : `#/day/${adjKey}`,
+              title: `Borrow spare media for empty ${shortDay(adjKey)}`,
+            }, `Use for ${shortDay(adjKey)} ›`)),
+            (inRange || dayFilled) && h('a', {
+              class: `pill-cta ${dayFilled ? 'sage' : 'apricot'}`,
+              href: `#/day/${key}`,
+            }, dayFilled ? 'Filled ✓' : 'Pick second ›'),
+          ),
+        ),
+        // Within a day, oldest first (so 20250131_01 comes before _02)
+        h('div', { class: 'tiles' }, [...its].sort((x, y) => x.takenAt - y.takenAt).map((it) => {
+          const itemUsed = used.has(it.id);
+          return thumbTile(it, {
             selected: selected.has(it.id),
-            used: used.has(it.id),
+            used: itemUsed,
             onclick: () => {
               if (selecting) {
                 selected.has(it.id) ? selected.delete(it.id) : selected.add(it.id);
                 render();
+                return;
+              }
+              if (dayFilled || !inRange) {
+                openInboxPreviewModal(it, {
+                  isUsed: itemUsed,
+                  inRange,
+                  emptyAdj: !itemUsed ? emptyAdjacentDays(key, bounds) : [],
+                  onChanged: reloadItems,
+                });
               } else {
                 location.hash = `#/day/${it.dayKey}?pick=${it.id}`;
               }
             },
-          }))),
+          });
+        })),
+      );
+    }
+
+    const sortedDayKeys = [...groups.keys()].sort((a, b) => (sortOrder === 'asc' ? a.localeCompare(b) : b.localeCompare(a)));
+    const monthBuckets = [];
+    for (const k of sortedDayKeys) {
+      const d = fromKey(k);
+      const id = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      if (!monthBuckets.length || monthBuckets.at(-1).id !== id) {
+        monthBuckets.push({ id, label: `${monthName(d.getMonth())} ${d.getFullYear()}`, dayKeys: [], itemCount: 0 });
+      }
+      const b = monthBuckets.at(-1);
+      b.dayKeys.push(k);
+      b.itemCount += groups.get(k).length;
+    }
+
+    fill(list,
+      undatedCard,
+      ...monthBuckets.map((mb) => {
+        const isCollapsed = collapsedMonths.has(mb.id);
+        return h('section', { class: 'inbox-month' },
+          h('button', {
+            type: 'button',
+            class: 'inbox-month-head',
+            'aria-expanded': String(!isCollapsed),
+            onclick: () => {
+              if (isCollapsed) collapsedMonths.delete(mb.id);
+              else collapsedMonths.add(mb.id);
+              render();
+            },
+          },
+          h('div', { class: 'row' },
+            h('span', { class: 'inbox-month-title' }, mb.label),
+            h('span', { class: 'month-count' }, `${mb.dayKeys.length} day${mb.dayKeys.length === 1 ? '' : 's'} · ${mb.itemCount}`),
+          ),
+          h('span', { class: `inbox-month-chev${isCollapsed ? ' collapsed' : ''}` }, icon('chevDown', 16))),
+          !isCollapsed && h('div', { class: 'inbox-groups' }, mb.dayKeys.map((k) => renderDayCard(k, groups.get(k)))),
         );
       }),
     );
@@ -496,8 +710,18 @@ export async function inboxView() {
   });
 
   const unwatch = watchScanBadges(el);
-  // An import started elsewhere (e.g. the day editor) finished: show it here.
+  // Refresh live when imports or background saves finish while viewing Inbox.
   const refresh = () => onAdded([true]);
+  const onJob = () => render();
   window.addEventListener('vd-inbox-changed', refresh);
-  return { el, cleanup: () => { unwatch(); window.removeEventListener('vd-inbox-changed', refresh); } };
+  window.addEventListener('vd-jobs', onJob);
+  return {
+    el,
+    cleanup: () => {
+      unwatch();
+      window.removeEventListener('vd-inbox-changed', refresh);
+      window.removeEventListener('vd-jobs', onJob);
+    },
+  };
 }
+

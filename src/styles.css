@@ -1561,3 +1561,58 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 [data-theme="dark"] .toast.error { background: #7a2320; color: #ffeceb; }
 
+/* ---------- Reworked Inbox: 4-tab bar, Month Sections & Preview Sheet ---------- */
+.seg-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.seg-tabs::-webkit-scrollbar { display: none; }
+.seg-tab { white-space: nowrap; padding: 6px 11px; font-size: 0.76rem; }
+.group-head { flex-wrap: wrap; }
+
+.inbox-months { display: flex; flex-direction: column; gap: 18px; }
+.inbox-month { display: flex; flex-direction: column; gap: 10px; }
+.inbox-month-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+.inbox-month-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.inbox-month-chev {
+  color: var(--muted);
+  display: inline-flex;
+  transition: transform 160ms ease;
+}
+.inbox-month-chev.collapsed { transform: rotate(-90deg); }
+
+.inbox-preview-sheet { max-height: 88dvh; }
+.inbox-preview-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #141310;
+  border-radius: 16px;
+  overflow: hidden;
+  max-height: 46dvh;
+}
+.inbox-preview-media {
+  display: block;
+  max-width: 100%;
+  max-height: 46dvh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}

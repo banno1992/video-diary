@@ -252,6 +252,7 @@ P.onChange((proj, info = {}) => {
     if (localStorage.getItem('autoSync') !== '0') syncTimer = setTimeout(() => runSync(false), 8000);
   }
 });
+window.addEventListener('vd-jobs', () => appState.refreshInboxCount());
 
 // ---------- files shared from Google Photos ----------
 async function receiveShared() {

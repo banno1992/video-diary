@@ -319,3 +319,17 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - Generated refined 4× supersampled Sage & Linen icons (upright geometric `1s` + 9:16 diary card with top calendar dots + apricot play badge) to versioned filenames (`icon-192-v2.png`, `icon-512-v2.png`, `maskable-512-v2.png`, alongside updated canonical files) so Android Chrome WebAPK and iOS refresh installed launcher icons immediately.
   - Updated `public/sw.js` to `CACHE = 'video-diary-v7'` and switched `.webmanifest` requests to network-first (with cache fallback offline).
 
+## 31. Inbox UX rework (Antigravity, 8 Dec 2026)
+
+- **Removed dangerous bulk `Clear …` trash buttons from Inbox (`src/views/inbox.js`):**
+  - Removed `Clear N unused on filled days` and `Clear N used` from the primary Inbox toolbar, as well as per-day `Clear N unused` links on group headers, so originals and spare takes aren't a single mis-tap away from deletion. Bulk storage cleanup stays in **Settings → Device storage**, while intentional removal in Inbox uses **Select → Remove** or the single-item preview sheet's **Remove from inbox** action.
+- **Actionable `To fill` vs `Extras` vs `Used` (+ `All`) & smarter nav badge (`src/views/inbox.js`, `src/state.js`, `src/main.js`):**
+  - Partitioned inbox items cleanly into **`To fill`** (undated items + unused items on unfilled in-range diary days), **`Extras`** (unused spare takes on already-filled days or outside diary dates), **`Used`** (originals currently used by saved days), and **`All`**.
+  - `appState.refreshInboxCount()` in `src/state.js` now badges **Inbox** with `toFillCount` (actionable items only, live-refreshed on `vd-jobs` too), dropping cleanly to zero once all days with uploads are filled and dated without forcing users to delete spare takes.
+- **One-tap adjacent-day borrowing (`src/views/inbox.js`):**
+  - Filled (or out-of-range) day cards with unused spares automatically check `emptyAdjacentDays(key)` (`day ± 1` inside diary bounds) and render **`Use for <day> ›`** pill CTAs right on the card header (pre-selecting the spare clip/photo when there's a single spare).
+- **Collapsible Month sections & Newest / Oldest sort toggle (`src/views/inbox.js`, `src/styles.css`):**
+  - Grouped dated day cards under collapsible **Month headers** (`December 2026` + day/item count pill + rotating chevron), with a **`Newest ↓` / `Oldest ↑`** sort toggle persisted in `localStorage.getItem('inboxSort')`. Claude's `"No date found (N)"` group stays pinned above all months when present.
+- **Tap-to-preview lightbox sheet (`openInboxPreviewModal` in `src/views/inbox.js`, `src/styles.css`):**
+  - Tapping a tile on an unfilled day still jumps straight into Day Editor for speed, whereas tapping any tile on an already-filled or out-of-range day (`Extras` / `Used`) opens a preview bottom sheet with full video/photo playback and explicit actions: **Use for empty `<adjacent day>` ›**, **Open `<day>` in editor** / **Use for `<day>` instead**, **Move to date…** (via `dateDialog`), and **Remove from inbox**.
+  - Bumped `CACHE` in `public/sw.js` to `'video-diary-v8'`.
