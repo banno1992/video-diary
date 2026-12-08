@@ -30,3 +30,16 @@ export const appState = {
     return items;
   },
 };
+
+export function isDarkMode() {
+  return localStorage.getItem('theme') === 'dark';
+}
+
+export function setDarkMode(on) {
+  const dark = !!on;
+  localStorage.setItem('theme', dark ? 'dark' : 'light');
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', dark ? '#23291e' : '#839562');
+}
+

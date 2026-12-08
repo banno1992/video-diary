@@ -2,7 +2,7 @@ import * as P from '../project.js';
 import * as G from '../google.js';
 import * as S from '../sync.js';
 import * as M from '../media.js';
-import { appState } from '../state.js';
+import { appState, isDarkMode, setDarkMode } from '../state.js';
 import { GOOGLE_CLIENT_ID } from '../config.js';
 import { h, fill, toast, confirmDialog, fmtBytes, toggleSwitch, watchPicker } from '../ui.js';
 import { icon } from '../icons.js';
@@ -18,7 +18,7 @@ export async function settingsView() {
   appState.setHero(
     h('div', {},
       h('h2', { class: 'hero-title' }, 'Settings'),
-      h('p', { class: 'hero-sub' }, 'Diary dates, backup & device storage'),
+      h('p', { class: 'hero-sub' }, 'Appearance, diary dates, backup & storage'),
     ),
   );
 
@@ -122,7 +122,25 @@ export async function settingsView() {
         ? h('span', { class: 'pill-badge apricot' }, 'Ready to sync')
         : h('span', { class: 'pill-badge lavender' }, 'Not configured');
 
+    const darkSwitch = toggleSwitch({
+      checked: isDarkMode(),
+      ariaLabel: 'Dark mode',
+      onchange: (on) => setDarkMode(on),
+    });
+
     fill(el,
+      // 0. Appearance (Dark mode)
+      h('section', { class: 'card row between' },
+        h('div', { class: 'row', style: { gap: '10px' } },
+          h('span', { class: 'empty-ico', style: { width: '36px', height: '36px', borderRadius: '11px' } }, icon('moon', 17)),
+          h('div', {},
+            h('strong', { class: 'small', style: { display: 'block' } }, 'Dark mode'),
+            h('span', { class: 'muted small' }, 'Warm dark palette for evening journaling'),
+          ),
+        ),
+        darkSwitch,
+      ),
+
       // 1. Diary settings
       h('section', { class: 'card stack-sm' },
         h('span', { class: 'section-kicker' }, 'Your diary'),

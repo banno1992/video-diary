@@ -1,6 +1,6 @@
 // Service worker: makes the app work offline and receives files shared
 // from other apps (e.g. Google Photos > Share > Video Diary).
-const CACHE = 'video-diary-v6';
+const CACHE = 'video-diary-v7';
 // Smile/laugh models and their WebAssembly (~45 MB): kept across app updates.
 const MODEL_CACHE = 'video-diary-models-v1';
 const DB_NAME = 'video-diary'; // keep in sync with src/db.js
@@ -127,16 +127,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Pages: network first so updates arrive; everything else: cache first.
-  if (req.mode === 'navigate') {
+  // Pages & webmanifest: network first so app and icon updates arrive immediately.
+  const isManifest = sameOrigin && url.pathname.endsWith('.webmanifest');
+  if (req.mode === 'navigate' || isManifest) {
+    const cacheKey = req.mode === 'navigate' ? './' : req;
     event.respondWith((async () => {
       try {
         const res = await fetch(req);
-        const c = await caches.open(CACHE);
-        c.put('./', res.clone());
+        if (res.ok) {
+          const c = await caches.open(CACHE);
+          c.put(cacheKey, res.clone());
+        }
         return res;
       } catch {
-        return (await caches.match('./')) || Response.error();
+        return (await caches.match(cacheKey)) || Response.error();
       }
     })());
     return;

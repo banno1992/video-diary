@@ -301,16 +301,33 @@ export async function calendarView() {
   const monthDomMap = new Map();
   const monthChrome = new Map(); // mo.id -> { mo, countEl, playBtn }
 
+  const shortNear = (key) => {
+    const d = fromKey(key);
+    return `${d.getDate()} ${monthName(d.getMonth(), true)}`;
+  };
+
   function renderCellContent(cell, k) {
     const pend = J.pendingDays().get(k);
     const saved = P.getDay(k);
     const day = pend ? { ...saved, thumb: pend.thumb || saved?.thumb } : saved;
     const n = inboxByDay.get(k) || 0;
+    const prevK = !day ? addDays(k, -1) : null;
+    const nextK = !day ? addDays(k, 1) : null;
+    const nearPrev = prevK ? (inboxByDay.get(prevK) || 0) : 0;
+    const nearNext = nextK ? (inboxByDay.get(nextK) || 0) : 0;
     const isPastEmpty = !day && k < today;
-    cell.className = `cell${day ? ' filled' : ''}${pend ? ' saving' : ''}${isPastEmpty ? ' missed' : ''}${k === today ? ' today' : ''}${k > today ? ' future' : ''}`;
+    cell.className = `cell${day ? ' filled' : ''}${pend ? ' saving' : ''}${isPastEmpty ? ' missed' : ''}${k === today ? ' today' : ''}${k > today ? ' future' : ''}${nearPrev ? ' near-l' : ''}${nearNext ? ' near-r' : ''}`;
+    if (!day && (nearPrev || nearNext)) {
+      const sides = [nearPrev && shortNear(prevK), nearNext && shortNear(nextK)].filter(Boolean).join(' & ');
+      cell.title = `${k} · Unused media on ${sides}`;
+    } else {
+      cell.title = k;
+    }
     fill(cell,
       day?.thumb ? h('img', { src: day.thumb, alt: '', class: 'cell-img', loading: 'lazy' }) : null,
       day ? h('div', { class: 'cell-scrim', 'aria-hidden': 'true' }) : null,
+      !day && nearPrev ? h('span', { class: 'near-edge left', 'aria-hidden': 'true' }) : null,
+      !day && nearNext ? h('span', { class: 'near-edge right', 'aria-hidden': 'true' }) : null,
       pend ? h('span', { class: 'cell-saving', 'aria-label': 'Saving' }) : null,
       h('span', { class: 'num' }, fromKey(k).getDate()),
       !day && n ? h('span', { class: 'dot', title: `${n} waiting in inbox` }, n) : null,
@@ -390,12 +407,14 @@ export async function calendarView() {
     setTimeout(() => scrollTargetEl.scrollIntoView({ block: 'center', behavior: 'auto' }), 40);
   }
 
-  // Keep cells, hero progress, month counts, and Watch button live during background saves & imports.
+  // Keep cells (including adjacent-day indicators), hero progress, month counts, and Watch button live.
   const onJob = (e) => {
     const { key: k } = e.detail;
     refreshSummary();
-    const cell = el.querySelector(`.cell[data-key="${k}"]`);
-    if (cell) renderCellContent(cell, k);
+    for (const ck of [k, addDays(k, -1), addDays(k, 1)]) {
+      const cell = el.querySelector(`.cell[data-key="${ck}"]`);
+      if (cell) renderCellContent(cell, ck);
+    }
   };
   const onInboxChanged = async () => {
     inbox = await M.datedInboxItems();

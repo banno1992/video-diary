@@ -280,8 +280,7 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - Updated `buildAeScript()` in `src/ae.js` to export `overlay.backdrop`, add a `"Pill Backdrop"` checkbox to `"Date Controls"`, suppress Drop Shadow when active (matching `compose.js`), and create a parametric `"Date Pill Backdrop"` shape layer auto-sized via `sourceRectAtTime(time, false)`.
 - **Note for next session:** `src/views/inbox.js` (including video `✨` badges and broader Inbox UX rework) was intentionally left untouched for a separate dedicated discussion.
 
-
-## 27. Items with no capture date: stronger detection, "No date found" group (Claude, 8 Dec 2026)
+## 29. Items with no capture date: stronger detection, "No date found" group (Claude, 8 Dec 2026)
 
 - **Problem:** videos shared from Google Photos that came from someone else's iPhone often have no date inside the file. The importer fell back to the file's time (download time), so they landed on today.
 - **Detection (`src/media.js`):**
@@ -305,3 +304,18 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - `google.js` now splits picking from downloading. `pickGooglePhotosItems()` returns `{ items, close }`; `pickedName()` and `pickedTime()` read the picked items.
 - **Existing items:** `M.redateInbox()` runs once at startup (main.js). Items with `dateFrom: 'file'` are checked again with the new detection, and the ones still without a date are flagged `undated` (`redated: 1` stops repeats).
 - Tested in headless Chrome with an MP4 without metadata, an MP4 with a Unix-epoch mvhd (correctly dated) and a JPEG without EXIF. Also tested: setting a date by hand and re-dating an old item. The Google Photos matching is untested here (it needs a real Google sign-in).
+
+## 30. Adjacent-day calendar indicators, Dark Mode & WebAPK icon refresh (Antigravity, 8 Dec 2026)
+
+- **Empty calendar slot adjacent-day unused media indicators (`src/views/calendar.js`, `src/styles.css`):**
+  - When a calendar cell has no clip/photo assigned (`!day`), `renderCellContent()` checks `inboxByDay.get(addDays(k, -1))` (`nearPrev`) and `inboxByDay.get(addDays(k, 1))` (`nearNext`), rendering subtle inner sage edge indicators (`.near-edge.left` and/or `.near-edge.right` — a soft vertical gradient wash plus a slim `2.5px` sage pill bar below the date number) and adding `"Unused media on …"` to `cell.title`.
+  - Tapping the empty cell opens Day Editor where `nearbySection()` already surfaces those unused clips/photos ready to pick.
+  - `onJob` now refreshes `[k, addDays(k, -1), addDays(k, 1)]` so saving a day immediately updates neighbouring empty slots' edge indicators.
+- **Dark Mode toggle (`index.html`, `src/state.js`, `src/icons.js`, `src/views/settings.js`, `src/styles.css`):**
+  - Added `isDarkMode()` and `setDarkMode(on)` in `src/state.js` (`localStorage.getItem('theme') === 'dark'`), syncing `document.documentElement.dataset.theme` and `<meta name="theme-color">` (`#23291e` in dark mode, `#839562` in light mode), plus an inline boot script in `index.html` `<head>` to prevent first-paint flashes.
+  - Added an **Appearance → Dark mode** toggle card (`icon('moon')`) at the top of `views/settings.js`.
+  - Added `:root[data-theme="dark"]` ("Nocturnal Moss & Espresso") tokens (`--shell-bg: #23291e`, `--cream: #161814`, `--paper: #20231d`, `--sand: #2a2e26`, `--ink: #f0ebe1`, `color-scheme: dark`) and component refinements in `src/styles.css`.
+- **PWA icon refresh & WebAPK cache-busting (`public/icons/*-v2.png`, `public/manifest.webmanifest`, `index.html`, `public/sw.js`):**
+  - Generated refined 4× supersampled Sage & Linen icons (upright geometric `1s` + 9:16 diary card with top calendar dots + apricot play badge) to versioned filenames (`icon-192-v2.png`, `icon-512-v2.png`, `maskable-512-v2.png`, alongside updated canonical files) so Android Chrome WebAPK and iOS refresh installed launcher icons immediately.
+  - Updated `public/sw.js` to `CACHE = 'video-diary-v7'` and switched `.webmanifest` requests to network-first (with cache fallback offline).
+
