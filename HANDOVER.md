@@ -202,3 +202,14 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 
 - `src/config.js`: `GOOGLE_CLIENT_ID` is now set to the project's OAuth web client ID. This ID is public by design (Google's sign-in sends it in the browser anyway). It is protected by the Authorised JavaScript origin `https://banno1992.github.io` set in Google Cloud Console, so it only works from that site. Never commit a client **secret**; this app has no backend and doesn't need one.
 - Example file names and dates in comments/docs now use neutral values (e.g. `20250131`, `1 Jan 2025`). Keep personal dates, names and media out of the repo; it is public.
+
+## 25. Sync no longer rolls back days edited while it runs (Claude, 8 Dec 2026)
+
+- **Bug:** `doSync()` worked on a copy of the project (`merged`) and wrote it back with `P.replace()` after each upload and at the end. A day edited during a sync (common on the first, long backup) was rolled back to its old version, but the edit had already deleted the old clip/photo (`removeUnused` in `views/day.js`, locally and in Drive). The day then pointed at a file that no longer existed: "Google: File not found: …".
+- **Fix (`src/sync.js`, `src/project.js`):**
+  - Drive's project.json is merged into the live project once at the start (`P.replace(P.merge(P.get(), remote))`, no await between read and write). After that, sync never replaces the project.
+  - Uploads record their Drive id with new `P.setMediaDriveId(id, driveId)`. It returns false if the item was removed meanwhile, and sync then deletes the just-uploaded Drive file.
+  - New `P.revision()` (bumped on every save). Sync only clears the `dirty` flag if nothing changed while project.json was uploading and no used media is still waiting for upload.
+  - `assetBlob()` turns a Drive 404 into a plain message.
+- **Repair (`views/day.js`, initial state):** if a saved clip or photo can't be loaded, the editor falls back to the original in the inbox (by `sourceId`), marks the day unsaved and shows "…originals were reloaded. Tap Save to fix the day." Photos reloaded this way have no `mediaId`, so saving prepares them again.
+- Tested: node unit test with stubbed Drive (edit during upload and during project.json write; old code rolled the day back, new code keeps it) and headless Chrome (deleted a saved photo blob, editor reloaded the original, Save made a new one).

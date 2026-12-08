@@ -61,7 +61,10 @@ export function defaultProject() {
 }
 
 let project = null;
+let rev = 0; // goes up on every save, so sync can tell if anything changed meanwhile
 const listeners = new Set();
+
+export const revision = () => rev;
 
 export function onChange(fn) {
   listeners.add(fn);
@@ -82,6 +85,7 @@ export function get() {
 }
 
 export async function save({ dirty = true } = {}) {
+  rev++;
   await db.put('kv', 'project', project);
   if (dirty) await db.put('kv', 'dirty', true);
   for (const fn of listeners) fn(project);
@@ -120,6 +124,16 @@ export function getDay(key) {
 
 export function addMedia(meta) {
   project.media[meta.id] = meta;
+}
+
+// Record where a clip/photo was backed up in Drive. Returns false if the item
+// was removed (e.g. its day was re-edited) while it was uploading.
+export async function setMediaDriveId(id, driveId) {
+  const m = project.media[id];
+  if (!m || !usedMediaIds().has(id)) return false;
+  m.driveId = driveId;
+  await save();
+  return true;
 }
 
 // Media ids that are still used by at least one day.

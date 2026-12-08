@@ -1004,20 +1004,51 @@ export async function dayView(key, params) {
   }
 
   // ---------- initial state ----------
+  // If a saved clip/photo has gone missing (e.g. lost during a sync), fall back
+  // to the original in the inbox so the day can simply be saved again.
+  const missing = (err) => console.warn('Saved media missing', err);
+  let repaired = false;
   if (existing?.clip) {
     try {
       const blob = await S.assetBlob(existing.clip.mediaId);
       await loadVideo(blob, { isCut: true, sourceId: existing.clip.sourceId, start: 0, view: existing.clip.view, audio: existing.clip.audio !== false });
-    } catch (err) { errorToast(err); }
-  } else if (existing?.photos) {
-    try {
-      st.mode = 'photos';
-      for (const p of existing.photos) {
-        const bitmap = await M.loadBitmap(await S.assetBlob(p.mediaId));
-        const thumbUrl = await bitmapToThumbUrl(bitmap);
-        st.photos.push({ ...p, bitmap, thumbUrl });
+    } catch (err) {
+      const item = existing.clip.sourceId && await M.getInbox(existing.clip.sourceId);
+      if (!item) errorToast(err);
+      else {
+        missing(err);
+        await loadVideo(item.blob, { sourceId: item.id, start: existing.clip.start || 0, view: existing.clip.view, audio: existing.clip.audio !== false });
+        repaired = true;
       }
-    } catch (err) { st.mode = 'none'; st.photos = []; errorToast(err); }
+    }
+  } else if (existing?.photos) {
+    st.mode = 'photos';
+    let lost = 0;
+    for (const p of existing.photos) {
+      try {
+        const bitmap = await M.loadBitmap(await S.assetBlob(p.mediaId));
+        st.photos.push({ ...p, bitmap, thumbUrl: await bitmapToThumbUrl(bitmap) });
+      } catch (err) {
+        const item = p.sourceId && await M.getInbox(p.sourceId);
+        if (!item) { lost++; missing(err); continue; }
+        missing(err);
+        const bitmap = await M.loadBitmap(item.blob);
+        // no mediaId: saving prepares this photo again from the original
+        st.photos.push({ sourceId: p.sourceId, view: p.view, motion: p.motion, bitmap, thumbUrl: await bitmapToThumbUrl(bitmap) });
+        repaired = true;
+      }
+    }
+    if (lost) repaired = true;
+    if (!st.photos.length) {
+      st.mode = 'none';
+      toast("This day's saved photos are missing and the originals aren't in the inbox. Pick new ones.");
+      repaired = false;
+    }
+  }
+  if (repaired) {
+    setDirty(true);
+    renderControls();
+    toast("Some of this day's saved files were missing, so the originals were reloaded. Tap Save to fix the day.");
   }
 
   const pick = params.get('pick');
