@@ -121,7 +121,7 @@ export async function calendarView() {
   const { startDate, length } = project.settings;
   const keys = rangeKeys(startDate, length);
   const keySet = new Set(keys);
-  let inbox = await M.inboxItems();
+  let inbox = await M.datedInboxItems();
   const today = todayKey();
   const todayInRange = keySet.has(today);
 
@@ -398,7 +398,7 @@ export async function calendarView() {
     if (cell) renderCellContent(cell, k);
   };
   const onInboxChanged = async () => {
-    inbox = await M.inboxItems();
+    inbox = await M.datedInboxItems();
     if (!el.isConnected) return;
     refreshSummary();
     for (const k of keys) {

@@ -896,7 +896,7 @@ export async function dayView(key, params) {
 
   // ---------- other days bottom sheet modal ----------
   async function openOtherDaysModal() {
-    const items = await M.inboxItems();
+    const items = await M.datedInboxItems();
     const used = usedSourceIds();
     const others = items.filter((i) => i.dayKey !== key);
     let hideUsed = true;
@@ -982,7 +982,7 @@ export async function dayView(key, params) {
   }
 
   async function renderCandidates() {
-    const items = await M.inboxItems();
+    const items = await M.datedInboxItems();
     const used = usedSourceIds();
     const isSel = (it) => (st.mode === 'video' && st.sourceId === it.id && !st.isCut) ||
       (st.mode === 'photos' && st.photos.some((p) => p.sourceId === it.id));
@@ -1083,7 +1083,7 @@ export async function dayView(key, params) {
     }
   } else if (!existing) {
     const used = usedSourceIds();
-    const waiting = (await M.inboxItems()).filter((i) => i.dayKey === key && !used.has(i.id));
+    const waiting = (await M.datedInboxItems()).filter((i) => i.dayKey === key && !used.has(i.id));
     const motionOnly = waiting.filter((i) => i.kind === 'video');
     const only = waiting.length === 1 ? waiting[0]
       : waiting.length === 2 && motionOnly.length === 1 && motionOnly[0].live ? motionOnly[0]
@@ -1164,7 +1164,7 @@ export async function nextDayToFill(fromKey) {
   const { startDate, length } = P.get().settings;
   const last = addDays(startDate, length - 1);
   const used = usedSourceIds();
-  const waiting = new Set((await M.inboxItems()).filter((i) => !used.has(i.id)).map((i) => i.dayKey));
+  const waiting = new Set((await M.datedInboxItems()).filter((i) => !used.has(i.id)).map((i) => i.dayKey));
   const days = [...waiting].filter((k) => k >= startDate && k <= last && !P.getDay(k) && !J.isPending(k)).sort();
   return days.find((k) => k > fromKey) || days[0] || null;
 }

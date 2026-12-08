@@ -218,6 +218,32 @@ export function confirmDialog(message, okLabel = 'OK', { danger = false, title =
   });
 }
 
+// Ask for a day. Resolves to 'YYYY-MM-DD', or null if cancelled.
+export function dateDialog(message, { title = 'Set date', value = '', okLabel = 'Set date', image = null } = {}) {
+  return new Promise((resolve) => {
+    const input = h('input', { type: 'date', class: 'pill-input date-dlg-input', value, max: new Date().toISOString().slice(0, 10) });
+    const close = (v) => { window.removeEventListener('keydown', onKey); dlg.remove(); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') close(null); };
+    window.addEventListener('keydown', onKey);
+    const dlg = h('div', {
+      class: 'modal', role: 'dialog', 'aria-modal': 'true',
+      onclick: (e) => { if (e.target === dlg) close(null); },
+    },
+    h('div', { class: 'modal-card' },
+      h('h3', {}, title),
+      image && h('img', { class: 'date-dlg-img', src: image, alt: '' }),
+      message && h('p', { class: 'modal-msg' }, message),
+      input,
+      h('div', { class: 'row end wrap', style: { marginTop: '14px' } },
+        h('button', { class: 'btn', onclick: () => close(null) }, 'Cancel'),
+        h('button', { class: 'btn primary', onclick: () => close(/^\d{4}-\d\d-\d\d$/.test(input.value) ? input.value : null) }, okLabel),
+      ),
+    ));
+    document.body.append(dlg);
+    input.focus();
+  });
+}
+
 export function fmtTime(sec) {
   sec = Math.max(0, Math.round(sec));
   const m = Math.floor(sec / 60);

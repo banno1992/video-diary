@@ -280,3 +280,28 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - Updated `buildAeScript()` in `src/ae.js` to export `overlay.backdrop`, add a `"Pill Backdrop"` checkbox to `"Date Controls"`, suppress Drop Shadow when active (matching `compose.js`), and create a parametric `"Date Pill Backdrop"` shape layer auto-sized via `sourceRectAtTime(time, false)`.
 - **Note for next session:** `src/views/inbox.js` (including video `✨` badges and broader Inbox UX rework) was intentionally left untouched for a separate dedicated discussion.
 
+
+## 27. Items with no capture date: stronger detection, "No date found" group (Claude, 8 Dec 2026)
+
+- **Problem:** videos shared from Google Photos that came from someone else's iPhone often have no date inside the file. The importer fell back to the file's time (download time), so they landed on today.
+- **Detection (`src/media.js`):**
+  - `videoDate()` combines mediabunny's tags with a new `scanVideoDates()`. That walks the top-level MP4/MOV boxes (skipping `mdat`) and collects:
+    - mvhd/tkhd/mdhd times;
+    - any ISO date text (XMP CreateDate, ©day, Apple creationdate).
+  - The earliest believable date wins (after 2000, not in the future).
+  - `fixVideoDate()` repairs files whose encoder wrote Unix-epoch seconds where MP4 expects 1904-epoch. These read as the 1950s/60s and were dropped before.
+  - `photoDate()` now also reads XMP.
+- **Undated items:**
+  - If nothing is found, the item gets `undated: true` (`dateFrom: 'file'`) and keeps the file time as a placeholder.
+  - New `M.datedInboxItems()` excludes them. The calendar, day editor, autofill and "clear unused" now use it, so undated items never appear on (or get cleared from) today.
+  - `importSummary()` mentions how many had no date.
+- **Fixing dates:**
+  - New `M.setItemDates(ids, Date | 'YYYY-MM-DD', {from})`.
+  - New `dateDialog()` in `ui.js`.
+  - The Inbox shows a dashed "No date found (N)" group first. Tapping a tile asks for its day.
+  - Select mode has a new "Set date" action, for any items.
+  - "Find in Google Photos" (`datesFromGooglePhotos()` in `views/inbox.js`) opens the Photos Picker. It matches the picked items to undated items by file-name stem (extension and " (1)" ignored) and copies Google's `createTime` across, without downloading anything.
+  - The Google Photos import button does the same matching first, via the new `skip` option of `G.pickFromGooglePhotos()`.
+  - `google.js` now splits picking from downloading. `pickGooglePhotosItems()` returns `{ items, close }`; `pickedName()` and `pickedTime()` read the picked items.
+- **Existing items:** `M.redateInbox()` runs once at startup (main.js). Items with `dateFrom: 'file'` are checked again with the new detection, and the ones still without a date are flagged `undated` (`redated: 1` stops repeats).
+- Tested in headless Chrome with an MP4 without metadata, an MP4 with a Unix-epoch mvhd (correctly dated) and a JPEG without EXIF. Also tested: setting a date by hand and re-dating an old item. The Google Photos matching is untested here (it needs a real Google sign-in).

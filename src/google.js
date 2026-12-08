@@ -193,7 +193,9 @@ export async function uploadExport(blob, name) {
 // https://developers.google.com/photos/picker
 const PICKER = 'https://photospicker.googleapis.com/v1';
 
-export async function pickFromGooglePhotos({ onStatus, signal } = {}) {
+// Let the user pick in Google Photos and return the picked items' details
+// (file name, type, capture time) without downloading anything.
+export async function pickGooglePhotosItems({ onStatus, signal } = {}) {
   const res = await gfetch(`${PICKER}/sessions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -225,6 +227,18 @@ export async function pickFromGooglePhotos({ onStatus, signal } = {}) {
     pageToken = page.nextPageToken;
   } while (pageToken);
 
+  // Call close() once done with the items (their download links need the session).
+  const close = () => gfetch(`${PICKER}/sessions/${session.id}`, { method: 'DELETE' }).catch(() => {});
+  return { items, close };
+}
+
+export const pickedName = (it) => it.mediaFile?.filename || '';
+export const pickedTime = (it) => (it.createTime ? new Date(it.createTime) : null);
+
+export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
+  const { items: all, close } = await pickGooglePhotosItems({ onStatus, signal });
+  // `skip(item)` lets the caller handle some picks without downloading them.
+  const items = skip ? all.filter((it) => !skip(it)) : all;
   const files = [];
   const failed = [];
   for (let i = 0; i < items.length; i++) {
@@ -249,6 +263,6 @@ export async function pickFromGooglePhotos({ onStatus, signal } = {}) {
       failed.push(`${mf.filename || 'item'}: ${err.message}`);
     }
   }
-  await gfetch(`${PICKER}/sessions/${session.id}`, { method: 'DELETE' }).catch(() => {});
-  return { files, failed };
+  close();
+  return { files, failed, skipped: all.length - items.length };
 }

@@ -40,13 +40,79 @@ export function dateFromOwnName(name = '') {
   return date;
 }
 
+// A capture date we believe: after 2000 and not in the future.
+const plausible = (d) => d instanceof Date && !isNaN(d) && d.getFullYear() >= 2000 && d.getTime() < Date.now() + 864e5;
+
+// MP4 times count from 1904. Some apps write seconds since 1970 instead, which
+// reads as the 1950s-60s; shift those back.
+const MP4_EPOCH_MS = 2082844800000;
+function fixVideoDate(d) {
+  if (!(d instanceof Date) || isNaN(d)) return null;
+  if (plausible(d)) return d;
+  const alt = new Date(d.getTime() + MP4_EPOCH_MS);
+  return plausible(alt) ? alt : null;
+}
+
 async function photoDate(file) {
   try {
-    const exif = await exifr.parse(file, ['DateTimeOriginal', 'CreateDate', 'ModifyDate']);
-    const d = exif?.DateTimeOriginal || exif?.CreateDate || exif?.ModifyDate;
-    if (d instanceof Date && !isNaN(d)) return d;
+    const exif = await exifr.parse(file, { xmp: true, pick: ['DateTimeOriginal', 'CreateDate', 'DateCreated', 'ModifyDate'] });
+    for (const k of ['DateTimeOriginal', 'CreateDate', 'DateCreated', 'ModifyDate']) {
+      const v = exif?.[k];
+      const d = v instanceof Date ? v : typeof v === 'string' ? new Date(v) : null;
+      if (plausible(d)) return d;
+    }
   } catch { /* no EXIF */ }
   return null;
+}
+
+// Look through a video's header boxes (everything except the media data) for
+// any capture date: movie/track/media header times (mvhd/tkhd/mdhd) and date
+// text such as XMP CreateDate, ©day or Apple's creationdate. The earliest
+// believable one wins (edits and re-encodes only ever add later dates).
+async function scanVideoDates(file) {
+  const found = [];
+  const text = new TextDecoder('latin1');
+  const DATE_RE = /(20\d\d)-([01]\d)-([0-3]\d)[T ]([0-2]\d):([0-5]\d)(?::([0-5]\d))?(?:\.\d+)?(Z|[+-]\d\d:?\d\d)?/g;
+  const look = (buf) => {
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    for (let i = 4; i + 20 < buf.length; i++) {
+      const t = buf[i] === 0x6d || buf[i] === 0x74 ? String.fromCharCode(buf[i], buf[i + 1], buf[i + 2], buf[i + 3]) : '';
+      if (t !== 'mvhd' && t !== 'tkhd' && t !== 'mdhd') continue;
+      const v1 = buf[i + 4] === 1;
+      const secs = v1 ? Number(dv.getBigUint64(i + 8)) : dv.getUint32(i + 8);
+      if (secs) found.push(fixVideoDate(new Date(secs * 1000 - MP4_EPOCH_MS)));
+    }
+    for (const m of text.decode(buf).matchAll(DATE_RE)) {
+      const [, y, mo, d, hh, mi, ss = '00', tz] = m;
+      const iso = `${y}-${mo}-${d}T${hh}:${mi}:${ss}${tz ? (tz === 'Z' ? 'Z' : tz.replace(/^([+-]\d\d)(\d\d)$/, '$1:$2')) : ''}`;
+      found.push(new Date(iso));
+    }
+  };
+  try {
+    let pos = 0;
+    for (let n = 0; n < 64 && pos + 8 <= file.size; n++) {
+      const head = new DataView(await file.slice(pos, pos + 16).arrayBuffer());
+      let len = head.getUint32(0);
+      const type = String.fromCharCode(...new Uint8Array(head.buffer, 4, 4));
+      if (len === 1 && head.byteLength >= 16) len = Number(head.getBigUint64(8));
+      else if (len === 0) len = file.size - pos;
+      if (len < 8) break;
+      if (!['mdat', 'free', 'skip', 'wide'].includes(type) && len <= 16e6) {
+        look(new Uint8Array(await file.slice(pos, pos + len).arrayBuffer()));
+      }
+      pos += len;
+    }
+  } catch { /* not an MP4/MOV we can walk */ }
+  const ok = found.filter(plausible).sort((a, b) => a - b);
+  return ok[0] || null;
+}
+
+// Best capture date for a video: what the demuxer read, then our own scan.
+async function videoDate(file, tags = {}) {
+  const fromTags = [tags.creationTime, tags.date].map(fixVideoDate).filter(Boolean);
+  const scanned = await scanVideoDates(file);
+  const all = [...fromTags, scanned].filter(Boolean).sort((a, b) => a - b);
+  return all[0] || null;
 }
 
 async function videoInfo(file) {
@@ -62,8 +128,8 @@ async function videoInfo(file) {
     const first = await track.getFirstTimestamp();
     const frame = await sink.getCanvas(first + Math.min(0.5, duration / 2));
     const thumb = frame ? await canvasToBlob(frame.canvas, 0.7) : null;
-    const date = tags.creationTime || tags.date || null;
-    return { duration, width, height, thumb, date: date && date.getTime() > 0 ? date : null };
+    const date = await videoDate(file, tags);
+    return { duration, width, height, thumb, date };
   } finally {
     input.dispose?.();
   }
@@ -227,7 +293,10 @@ export function importSummary(added) {
   if (ok.length) parts.push(`Added ${ok.length} item${ok.length === 1 ? '' : 's'}`);
   if (skipped.length) parts.push(`${ok.length ? 'skipped' : 'Skipped'} ${skipped.length} already in your inbox`);
   if (bad.length) parts.push(`${parts.length ? 'couldn\'t' : 'Couldn\'t'} read ${bad.length}: ${bad[0].error}`);
-  return { ok, skipped, bad, text: parts.join(', '), error: bad.length > 0 };
+  const undated = ok.filter((a) => a.undated).length;
+  let text = parts.join(', ');
+  if (undated) text += `. ${undated} had no date saved in ${undated === 1 ? 'it' : 'them'}: see "No date found" in the Inbox.`;
+  return { ok, skipped, bad, text, error: bad.length > 0 };
 }
 
 // Adds files to the inbox. Returns the new inbox items.
@@ -277,7 +346,10 @@ export async function importFiles(files, { onProgress, nameFirst = false } = {})
         dateFrom = 'metadata';
       }
       if (!date) { date = dateFromName(file.name); if (date) dateFrom = 'name'; }
-      if (!date) { date = file.lastModified ? new Date(file.lastModified) : new Date(); dateFrom = 'file'; }
+      // No date anywhere in the file: park it under "No date found" (on the
+      // file's own time for now) so it can be dated by hand or from Google Photos.
+      let undated = false;
+      if (!date) { date = file.lastModified ? new Date(file.lastModified) : new Date(); dateFrom = 'file'; undated = true; }
       if (!video) photoDates.set(base(file.name), date);
       const item = {
         live,
@@ -294,6 +366,7 @@ export async function importFiles(files, { onProgress, nameFirst = false } = {})
         blob: file,
         fp,
         dateFrom,
+        undated,
         addedAt: Date.now(),
       };
       if (fp) known.set(fp, item);
@@ -324,6 +397,47 @@ export async function takeSharedFiles(opts) {
 export async function inboxItems() {
   const items = await db.values('inbox');
   return items.sort((a, b) => b.takenAt - a.takenAt);
+}
+
+// Items with a real date: the ones that belong to a calendar day. Items with
+// no date found stay in the inbox's "No date found" group until dated.
+export async function datedInboxItems() {
+  return (await inboxItems()).filter((i) => !i.undated);
+}
+
+// Put items on a day by hand (or from Google Photos' own date). `when` is a
+// Date, or a 'YYYY-MM-DD' key (then they keep their order around midday).
+export async function setItemDates(ids, when, { from = 'manual' } = {}) {
+  let n = 0;
+  for (const id of ids) {
+    const item = await db.get('inbox', id);
+    if (!item) continue;
+    const date = when instanceof Date ? when : new Date(`${when}T12:00:00`);
+    if (!(when instanceof Date)) date.setSeconds(n++);
+    Object.assign(item, { takenAt: date.getTime(), dayKey: toKey(date), dateFrom: from, undated: false });
+    await db.put('inbox', id, item);
+  }
+}
+
+// Items imported before dates were checked more carefully: look again, and
+// mark the ones that still have none as undated. Runs once per item.
+export async function redateInbox() {
+  let changed = 0;
+  for (const item of await db.values('inbox')) {
+    if (item.redated || item.dateFrom !== 'file') continue;
+    let date = dateFromName(item.name);
+    let from = 'name';
+    if (!date) {
+      from = 'metadata';
+      date = item.kind === 'video' ? await scanVideoDates(item.blob) : await photoDate(item.blob);
+    }
+    if (date) Object.assign(item, { takenAt: date.getTime(), dayKey: toKey(date), dateFrom: from, undated: false });
+    else item.undated = true;
+    item.redated = 1;
+    await db.put('inbox', item.id, item);
+    changed++;
+  }
+  return changed;
 }
 
 export const getInbox = (id) => db.get('inbox', id);

@@ -294,6 +294,15 @@ async function start() {
   if (shareId) handleShare(shareId).catch(errorToast);
   // Scan older inbox videos for their best moments once things have settled.
   setTimeout(() => queueUnscanned().catch(() => {}), 4000);
+  // Look again for dates in items imported before date checks got stricter.
+  setTimeout(async () => {
+    const n = await M.redateInbox().catch(() => 0);
+    if (!n) return;
+    await appState.refreshInboxCount();
+    window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
+    const undated = (await M.inboxItems()).filter((i) => i.undated).length;
+    if (undated) toast(`${undated} inbox item${undated === 1 ? ' has' : 's have'} no date saved in ${undated === 1 ? 'it' : 'them'}. See "No date found" in the Inbox.`, { ms: 8000 });
+  }, 1500);
 }
 
 // Shared files arrive in the background (see public/sw.js). Show how much

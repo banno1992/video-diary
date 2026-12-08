@@ -41,7 +41,7 @@ export async function planAutofill({ onlyIds = null } = {}) {
   const first = s.startDate, last = addDays(s.startDate, s.length - 1);
   const used = usedIds();
   const byDay = new Map();
-  for (const it of await M.inboxItems()) {
+  for (const it of await M.datedInboxItems()) {
     if (used.has(it.id) || (onlyIds && !onlyIds.has(it.id))) continue;
     if (it.dayKey < first || it.dayKey > last || P.getDay(it.dayKey) || J.isPending(it.dayKey)) continue;
     if (!byDay.has(it.dayKey)) byDay.set(it.dayKey, []);

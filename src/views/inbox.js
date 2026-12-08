@@ -5,9 +5,9 @@ import * as M from '../media.js';
 import * as G from '../google.js';
 import * as P from '../project.js';
 import { appState } from '../state.js';
-import { h, fill, toast, errorToast, progressDialog, backgroundProgress, keepAwake, objectUrl, confirmDialog, fmtTime, watchPicker } from '../ui.js';
+import { h, fill, toast, errorToast, progressDialog, backgroundProgress, keepAwake, objectUrl, confirmDialog, dateDialog, fmtTime, watchPicker } from '../ui.js';
 import { icon } from '../icons.js';
-import { fromKey, monthName, weekdayName } from '../dates.js';
+import { fromKey, toKey, monthName, weekdayName } from '../dates.js';
 import { scanState, getMoments } from '../moments.js';
 
 export function dayLabel(key) {
@@ -52,6 +52,48 @@ window.addEventListener('beforeunload', (e) => {
   if (importsRunning) { e.preventDefault(); e.returnValue = ''; }
 });
 
+// ---------- items with no date ----------
+// Google Photos keeps each item's real capture time even when the file it
+// shares has none (common for videos from someone else's iPhone). Match picked
+// items to undated inbox items by file name (ignoring the extension).
+const stem = (name = '') => name.toLowerCase().replace(/\.[^.]+$/, '').replace(/\s*\(\d+\)$/, '');
+
+async function undatedByStem() {
+  const map = new Map();
+  for (const it of await M.inboxItems()) if (it.undated) map.set(stem(it.name), it.id);
+  return map;
+}
+
+// Pick the same items in Google Photos and copy their dates across.
+export async function datesFromGooglePhotos() {
+  const undated = await undatedByStem();
+  if (!undated.size) return toast('Nothing in the inbox is missing a date');
+  const prog = progressDialog('Find dates in Google Photos', { cancellable: true });
+  try {
+    if (!G.isSignedIn()) await G.signIn();
+    const { items, close } = await G.pickGooglePhotosItems({
+      onStatus: (st) => prog.update(null, `${st} Pick the same photos and videos that are missing dates.`),
+      signal: prog.signal,
+    });
+    close();
+    let n = 0;
+    for (const it of items) {
+      const id = undated.get(stem(G.pickedName(it)));
+      const when = G.pickedTime(it);
+      if (id && when) { await M.setItemDates([id], when, { from: 'google' }); undated.delete(stem(G.pickedName(it))); n++; }
+    }
+    const miss = items.length - n;
+    toast(`Dated ${n} item${n === 1 ? '' : 's'} from Google Photos` +
+      (miss ? `. ${miss} picked item${miss === 1 ? " didn't" : "s didn't"} match anything here by name.` : ''), { ms: 7000 });
+    window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
+    await appState.refreshInboxCount();
+  } catch (err) {
+    errorToast(err);
+  } finally {
+    prog.close();
+  }
+}
+
 export function importButtons(onAdded, { compact = false } = {}) {
   const fileInput = h('input', {
     type: 'file', accept: 'video/*,image/*', multiple: true, hidden: true,
@@ -68,11 +110,24 @@ export function importButtons(onAdded, { compact = false } = {}) {
       const prog = progressDialog('Google Photos', { cancellable: true });
       try {
         if (!G.isSignedIn()) await G.signIn();
+        // Picked items already in the inbox without a date just get their date.
+        const undated = await undatedByStem();
+        const dated = [];
         const { files, failed } = await G.pickFromGooglePhotos({
           onStatus: (s) => prog.update(null, s),
           signal: prog.signal,
+          skip: (it) => {
+            const id = undated.get(stem(G.pickedName(it)));
+            if (id && G.pickedTime(it)) dated.push([id, G.pickedTime(it)]);
+            return !!id;
+          },
         });
         prog.close();
+        for (const [id, when] of dated) await M.setItemDates([id], when, { from: 'google' });
+        if (dated.length) {
+          toast(`Found the date for ${dated.length} item${dated.length === 1 ? '' : 's'} already in the inbox`);
+          window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
+        }
         if (failed.length) toast(`${failed.length} couldn't be downloaded: ${failed[0]}`, { error: true, ms: 8000 });
         if (files.length) onAdded(await importWithProgress(files));
       } catch (err) {
@@ -152,7 +207,7 @@ export function usedSourceIds() {
 // Returns how many were removed, or 0 if the user said no.
 export async function clearUnusedForDay(key, { keep = [] } = {}) {
   const used = usedSourceIds();
-  const extra = (await M.inboxItems()).filter((i) => i.dayKey === key && !used.has(i.id) && !keep.includes(i.id));
+  const extra = (await M.datedInboxItems()).filter((i) => i.dayKey === key && !used.has(i.id) && !keep.includes(i.id));
   if (!extra.length) return 0;
   if (!(await confirmDialog(
     `Remove the ${extra.length} other upload${extra.length === 1 ? '' : 's'} from ${dayLabel(key)} that this day isn't using? The saved moment stays.`,
@@ -167,7 +222,7 @@ export async function clearUnusedForDay(key, { keep = [] } = {}) {
 
 // All unused uploads on days that are already filled.
 function unusedOnFilledDays(items, used) {
-  return items.filter((i) => !used.has(i.id) && P.getDay(i.dayKey));
+  return items.filter((i) => !i.undated && !used.has(i.id) && P.getDay(i.dayKey));
 }
 
 export async function inboxView() {
@@ -283,6 +338,18 @@ export async function inboxView() {
           onclick: () => { selecting = !selecting; selected.clear(); render(); },
         }, selecting ? 'Done' : 'Select'),
         selecting && selected.size > 0 && h('button', {
+          class: 'btn small',
+          onclick: async () => {
+            const key = await dateDialog(`Move ${selected.size} item${selected.size === 1 ? '' : 's'} to this day:`);
+            if (!key) return;
+            await M.setItemDates([...selected], key);
+            selected.clear();
+            selecting = false;
+            items = await M.inboxItems();
+            render();
+          },
+        }, icon('calendar', 14), h('span', {}, 'Set date')),
+        selecting && selected.size > 0 && h('button', {
           class: 'btn small danger-solid',
           onclick: async () => {
             if (!(await confirmDialog(
@@ -301,7 +368,9 @@ export async function inboxView() {
     );
 
     const groups = new Map();
+    const undated = shown.filter((i) => i.undated);
     for (const it of shown) {
+      if (it.undated) continue;
       if (!groups.has(it.dayKey)) groups.set(it.dayKey, []);
       groups.get(it.dayKey).push(it);
     }
@@ -320,7 +389,42 @@ export async function inboxView() {
       return;
     }
 
+    const setOne = async (it) => {
+      const key = await dateDialog(`${it.name || 'This item'} has no date saved in it. Which day was it taken?`,
+        { value: toKey(new Date(it.takenAt)), image: it.thumb ? objectUrl(it.thumb) : null });
+      if (!key) return;
+      await M.setItemDates([it.id], key);
+      items = await M.inboxItems();
+      await appState.refreshInboxCount();
+      render();
+    };
+    const undatedCard = undated.length > 0 && h('section', { class: 'card group-card undated' },
+      h('div', { class: 'group-head' },
+        h('div', { class: 'row' },
+          h('span', { class: 'status-dot apricot' }),
+          h('h3', {}, `No date found (${undated.length})`),
+        ),
+        !selecting && G.isConfigured() && h('button', { class: 'pill-cta apricot', onclick: datesFromGooglePhotos }, 'Find in Google Photos ›'),
+      ),
+      h('p', { class: 'small muted group-note' },
+        'These files had no date saved inside them, so they aren\'t on the calendar yet. ' +
+        (G.isConfigured() ? 'Tap "Find in Google Photos" and pick the same items to copy their dates across, or tap' : 'Tap') +
+        ' one to set its day.'),
+      h('div', { class: 'tiles' }, [...undated].sort((x, y) => x.takenAt - y.takenAt).map((it) => thumbTile(it, {
+        selected: selected.has(it.id),
+        used: used.has(it.id),
+        badgeText: '? date',
+        onclick: () => {
+          if (selecting) {
+            selected.has(it.id) ? selected.delete(it.id) : selected.add(it.id);
+            render();
+          } else setOne(it);
+        },
+      }))),
+    );
+
     fill(list,
+      undatedCard,
       ...[...groups].map(([key, its]) => {
         const dayFilled = !!P.getDay(key);
         const spare = dayFilled ? items.filter((i) => i.dayKey === key && !used.has(i.id)).length : 0;
