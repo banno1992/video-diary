@@ -5,7 +5,7 @@ import * as M from '../media.js';
 import * as S from '../sync.js';
 import * as G from '../google.js';
 import { appState } from '../state.js';
-import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog, toggleSwitch } from '../ui.js';
+import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog, toggleSwitch, watchPicker } from '../ui.js';
 import { icon } from '../icons.js';
 import { addDays, diffDays, fromKey, monthName, todayKey } from '../dates.js';
 import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, ensureFont, kenBurnsZoom, photoAt } from '../compose.js';
@@ -129,6 +129,7 @@ export async function dayView(key, params) {
       }
     },
   });
+  watchPicker(fileInput);
 
   // ---------- drawing ----------
   function srcDims() {

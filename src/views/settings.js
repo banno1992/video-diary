@@ -4,7 +4,7 @@ import * as S from '../sync.js';
 import * as M from '../media.js';
 import { appState } from '../state.js';
 import { GOOGLE_CLIENT_ID } from '../config.js';
-import { h, fill, toast, confirmDialog, fmtBytes, toggleSwitch } from '../ui.js';
+import { h, fill, toast, confirmDialog, fmtBytes, toggleSwitch, watchPicker } from '../ui.js';
 import { icon } from '../icons.js';
 import { usedSourceIds, importWithProgress } from './inbox.js';
 import { planAutofill, runAutofill } from '../autofill.js';
@@ -317,6 +317,8 @@ function namedImportCard() {
     onchange: (e) => { run(e.target.files); e.target.value = ''; },
   });
   folderInput.setAttribute('webkitdirectory', '');
+  watchPicker(filesInput);
+  watchPicker(folderInput);
   const touch = matchMedia('(pointer: coarse)').matches;
   return h('section', { class: 'card stack-sm' },
     h('span', { class: 'section-kicker' }, 'Import files named by date'),

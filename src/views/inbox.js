@@ -5,7 +5,7 @@ import * as M from '../media.js';
 import * as G from '../google.js';
 import * as P from '../project.js';
 import { appState } from '../state.js';
-import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog, fmtTime } from '../ui.js';
+import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog, fmtTime, watchPicker } from '../ui.js';
 import { icon } from '../icons.js';
 import { fromKey, monthName, weekdayName } from '../dates.js';
 import { scanState, getMoments } from '../moments.js';
@@ -40,6 +40,7 @@ export function importButtons(onAdded, { compact = false } = {}) {
       if (files.length) onAdded(await importWithProgress(files));
     },
   });
+  watchPicker(fileInput);
   const photosBtn = h('button', {
     class: compact ? 'hero-btn' : 'btn',
     onclick: async () => {

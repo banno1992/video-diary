@@ -190,3 +190,10 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 ## 22. Named-file importer opens the Files picker on Android (Claude, 7 Dec 2026)
 
 - `src/views/settings.js` `namedImportCard()`: the "Choose files" input no longer has `accept="image/*,video/*"`. On Android, Chrome opens the Photos picker for a media-only `accept`, and that picker can't reach Google Drive. With no `accept`, the system Files picker opens instead, and Drive is in its menu. Non-media files are still filtered out by `MEDIA_RE` / MIME type. The inbox's own Add button keeps its `accept`, because the Photos picker suits it.
+
+## 23. "Getting your files…" while Android fetches picked files (Claude, 8 Dec 2026)
+
+- `src/ui.js`:
+  - New `watchPicker(input, title)`. After a file input is clicked, if the app comes back into view (`focus` / `visibilitychange`) and no `change` has fired within 350 ms, it shows a cancellable progressDialog: "Getting your files… Your phone is fetching the files you picked…". The dialog closes on `change`, on `cancel`, or when the user taps Cancel. This is needed because Android only fires `change` after it has downloaded the picked files (e.g. from Google Drive), which can take a long time with nothing on screen.
+  - `progressDialog().update(null, …)` now shows an indeterminate sliding bar (`.bar.indeterminate`).
+- `watchPicker` is used by the named-file importer (files and folder inputs, `views/settings.js`), the inbox Add input (`views/inbox.js`) and the day editor's Add input (`views/day.js`).

@@ -103,6 +103,7 @@ export function progressDialog(title, { cancellable = false, withPreview = false
   return {
     signal: ctrl.signal,
     update(f, t, previewCanvas) {
+      bar.parentElement.classList.toggle('indeterminate', f === null);
       if (f != null) bar.style.width = `${Math.round(Math.min(1, Math.max(0, f)) * 100)}%`;
       if (t != null) text.textContent = t;
       if (thumbCtx && previewCanvas) {
@@ -111,6 +112,32 @@ export function progressDialog(title, { cancellable = false, withPreview = false
     },
     close: () => dlg.remove(),
   };
+}
+
+// Android hands picked files back only once it has downloaded them (e.g. from
+// Google Drive), which can take a while with nothing on screen. When the app
+// comes back into view after a file picker and no files have arrived yet, show
+// a "getting your files" dialog until they do (or the picker is cancelled).
+export function watchPicker(input, title = 'Getting your files…') {
+  let armed = false, dlg = null, timer = 0;
+  const done = () => { armed = false; clearTimeout(timer); dlg?.close(); dlg = null; };
+  const back = () => {
+    if (!input.isConnected) { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); return; }
+    if (!armed || dlg || document.visibilityState !== 'visible') return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!armed || dlg) return;
+      dlg = progressDialog(title, { cancellable: true });
+      dlg.update(null, 'Your phone is fetching the files you picked. Big videos from Drive can take a minute.');
+      dlg.signal.addEventListener('abort', done);
+    }, 350);
+  };
+  input.addEventListener('click', () => { armed = true; });
+  input.addEventListener('change', done);
+  input.addEventListener('cancel', done);
+  window.addEventListener('focus', back);
+  document.addEventListener('visibilitychange', back);
+  return input;
 }
 
 export function confirmDialog(message, okLabel = 'OK', { danger = false, title = null, cancelLabel = 'Cancel', altLabel = null } = {}) {
