@@ -18,7 +18,7 @@ export const isVideo = (file) =>
 
 // ---------- capture dates ----------
 
-// Phone file names often contain the date, e.g. PXL_20260207_143012.mp4
+// Phone file names often contain the date, e.g. PXL_20250131_143012.mp4
 function dateFromName(name = '') {
   const m = name.match(/(20\d\d)[-_]?([01]\d)[-_]?([0-3]\d)[-_ ]?(?:([0-2]\d)[-_.]?([0-5]\d)[-_.]?([0-5]\d))?/);
   if (!m) return null;

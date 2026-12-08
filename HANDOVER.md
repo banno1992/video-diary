@@ -163,7 +163,7 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 
 ## 19. Diary end date in Settings (Claude, 7 Dec 2026)
 
-- `src/views/settings.js`: "Your diary" now has **Start date** and **End date** pickers instead of a raw "Days" number. Below them is a summary line ("7 Feb 2026 – 6 Feb 2027 · 365 days (about 1 year)") and **Extend by +1 month / +6 months / +1 year** buttons, which move the end date. The data model is unchanged: the end date is saved as `settings.length = diffDays(start, end) + 1`, capped at 3660 days (10 years).
+- `src/views/settings.js`: "Your diary" now has **Start date** and **End date** pickers instead of a raw "Days" number. Below them is a summary line ("1 Jan 2025 – 31 Dec 2025 · 365 days (about 1 year)") and **Extend by +1 month / +6 months / +1 year** buttons, which move the end date. The data model is unchanged: the end date is saved as `settings.length = diffDays(start, end) + 1`, capped at 3660 days (10 years).
 - Saving asks first if any saved days would fall outside the new dates. Those days are not deleted; they are only hidden from the calendar and exports until the dates are widened again.
 
 ## 20. Import files already named by date (Claude, 7 Dec 2026)
@@ -197,3 +197,8 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - New `watchPicker(input, title)`. After a file input is clicked, if the app comes back into view (`focus` / `visibilitychange`) and no `change` has fired within 350 ms, it shows a cancellable progressDialog: "Getting your files… Your phone is fetching the files you picked…". The dialog closes on `change`, on `cancel`, or when the user taps Cancel. This is needed because Android only fires `change` after it has downloaded the picked files (e.g. from Google Drive), which can take a long time with nothing on screen.
   - `progressDialog().update(null, …)` now shows an indeterminate sliding bar (`.bar.indeterminate`).
 - `watchPicker` is used by the named-file importer (files and folder inputs, `views/settings.js`), the inbox Add input (`views/inbox.js`) and the day editor's Add input (`views/day.js`).
+
+## 24. Google Client ID built in; example dates made generic (Claude, 8 Dec 2026)
+
+- `src/config.js`: `GOOGLE_CLIENT_ID` is now set to the project's OAuth web client ID. This ID is public by design (Google's sign-in sends it in the browser anyway). It is protected by the Authorised JavaScript origin `https://banno1992.github.io` set in Google Cloud Console, so it only works from that site. Never commit a client **secret**; this app has no backend and doesn't need one.
+- Example file names and dates in comments/docs now use neutral values (e.g. `20250131`, `1 Jan 2025`). Keep personal dates, names and media out of the repo; it is public.
