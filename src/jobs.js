@@ -1,6 +1,6 @@
 // Background saving: heavy work (cutting a clip, preparing photos) runs one
 // job at a time while you carry on, with a thin progress strip at the bottom.
-import { h, toast, errorToast } from './ui.js';
+import { h, toast, errorToast, stripStack } from './ui.js';
 
 const queue = [];
 const pending = new Map(); // dayKey -> { label, thumb }
@@ -14,13 +14,12 @@ const strip = h('div', { class: 'job-strip', role: 'status', 'aria-live': 'polit
   h('div', { class: 'job-row' }, h('span', { class: 'job-spinner', 'aria-hidden': 'true' }), label, pct),
   h('div', { class: 'job-bar' }, bar),
 );
-document.body.append(strip);
+stripStack().append(strip);
 
 function render() {
-  document.body.classList.toggle('jobs-active', !!running);
   if (!running) { strip.hidden = true; return; }
   strip.hidden = false;
-  const more = queue.length ? ` · ${queue.length} more waiting` : '';
+  const more = queue.length ? ` +${queue.length} more` : '';
   label.textContent = `Saving ${running.label}${more}`;
   pct.textContent = `${Math.round(progress * 100)}%`;
   bar.style.width = `${Math.round(progress * 100)}%`;

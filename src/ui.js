@@ -114,22 +114,72 @@ export function progressDialog(title, { cancellable = false, withPreview = false
   };
 }
 
+// Progress pills for background work (saves, imports) stack in one container
+// floating at the top of the screen (see .strip-stack in styles.css).
+let stack = null;
+export function stripStack() {
+  if (!stack) {
+    stack = h('div', { class: 'strip-stack' });
+    document.body.append(stack);
+  }
+  return stack;
+}
+
+// A non-blocking progress strip: same interface as progressDialog, but the
+// app stays usable while it runs.
+export function backgroundProgress(title) {
+  const label = h('span', { class: 'job-label' }, title);
+  const pct = h('span', { class: 'job-pct' });
+  const bar = h('div', { class: 'job-bar-fill' });
+  const barWrap = h('div', { class: 'job-bar' }, bar);
+  const el = h('div', { class: 'job-strip', role: 'status', 'aria-live': 'polite' },
+    h('div', { class: 'job-row' }, h('span', { class: 'job-spinner', 'aria-hidden': 'true' }), label, pct),
+    barWrap,
+  );
+  stripStack().append(el);
+  return {
+    signal: new AbortController().signal,
+    update(f, t) {
+      barWrap.classList.toggle('indeterminate', f === null);
+      if (f != null) {
+        const v = Math.round(Math.min(1, Math.max(0, f)) * 100);
+        bar.style.width = `${v}%`;
+        pct.textContent = `${v}%`;
+      } else pct.textContent = '';
+      if (t != null) label.textContent = t ? `${title} ${t}` : title;
+    },
+    close: () => el.remove(),
+  };
+}
+
+// Keep the screen from sleeping while long work runs (Android pauses web
+// apps that are minimised or locked). Returns a release function.
+export async function keepAwake() {
+  let lock = null;
+  const get = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch { /* not allowed */ } };
+  const again = () => { if (document.visibilityState === 'visible' && lock?.released !== false) get(); };
+  await get();
+  document.addEventListener('visibilitychange', again);
+  return () => { document.removeEventListener('visibilitychange', again); lock?.release?.().catch(() => {}); };
+}
+
 // Android hands picked files back only once it has downloaded them (e.g. from
 // Google Drive), which can take a while with nothing on screen. When the app
 // comes back into view after a file picker and no files have arrived yet, show
 // a "getting your files" dialog until they do (or the picker is cancelled).
-export function watchPicker(input, title = 'Getting your files…') {
-  let armed = false, dlg = null, timer = 0;
-  const done = () => { armed = false; clearTimeout(timer); dlg?.close(); dlg = null; };
+export function watchPicker(input, title = 'Getting files') {
+  let armed = false, dlg = null, timer = 0, giveUp = 0;
+  const done = () => { armed = false; clearTimeout(timer); clearTimeout(giveUp); dlg?.close(); dlg = null; };
   const back = () => {
     if (!input.isConnected) { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); return; }
     if (!armed || dlg || document.visibilityState !== 'visible') return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       if (!armed || dlg) return;
-      dlg = progressDialog(title, { cancellable: true });
-      dlg.update(null, 'Your phone is fetching the files you picked. Big videos from Drive can take a minute.');
-      dlg.signal.addEventListener('abort', done);
+      // A pill at the top, so the app stays usable while the phone fetches.
+      dlg = backgroundProgress(title);
+      dlg.update(null, '');
+      giveUp = setTimeout(done, 10 * 60 * 1000); // in case Android never reports back
     }, 350);
   };
   input.addEventListener('click', () => { armed = true; });

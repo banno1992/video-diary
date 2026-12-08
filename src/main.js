@@ -7,7 +7,7 @@ import * as M from './media.js';
 import { loadFontStylesheet } from './compose.js';
 import { appState } from './state.js';
 import { queueUnscanned } from './moments.js';
-import { h, fill, toast, errorToast, releaseUrls, progressDialog } from './ui.js';
+import { h, fill, toast, errorToast, releaseUrls, backgroundProgress, keepAwake } from './ui.js';
 import { icon } from './icons.js';
 import { calendarView } from './views/calendar.js';
 import { inboxView } from './views/inbox.js';
@@ -244,17 +244,20 @@ P.onChange((proj) => {
 
 // ---------- files shared from Google Photos ----------
 async function receiveShared() {
-  const prog = progressDialog('Adding shared files');
+  const prog = backgroundProgress('Adding');
+  const release = await keepAwake();
   try {
     const added = await M.takeSharedFiles({
-      onProgress: (i, n, name) => prog.update(n ? i / n : 1, name ? `Reading ${name}` : ''),
+      onProgress: (i, n) => prog.update(n ? i / n : 1, n ? `${Math.min(i + 1, n)}/${n}` : ''),
     });
     const sum = M.importSummary(added);
     if (sum.text) toast(sum.text, sum.error ? { error: true, ms: 7000 } : {});
     await appState.refreshInboxCount();
     // Skipped duplicates still count for jumping to their day.
+    window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
     return [...sum.ok, ...sum.skipped];
   } finally {
+    release();
     prog.close();
   }
 }
@@ -286,8 +289,8 @@ async function start() {
 // has come through, then read them into the inbox.
 async function waitForShare(id) {
   if (id === '1') return; // older app version: files were stored before opening
-  const prog = progressDialog('Receiving from Google Photos');
-  prog.update(0, 'Starting…');
+  const prog = backgroundProgress('Receiving');
+  prog.update(0, '');
   const mb = (n) => (n / 1e6).toFixed(n > 1e8 ? 0 : 1);
   let lastNews = Date.now();
   let finished = null;
@@ -297,9 +300,9 @@ async function waitForShare(id) {
     if (m.id !== id) return;
     lastNews = Date.now();
     if (m.type === 'share-progress') {
-      if (m.storing) prog.update(1, 'Saving to this phone…');
-      else if (m.total) prog.update(m.received / m.total, `${mb(m.received)} of ${mb(m.total)} MB`);
-      else prog.update(null, `${mb(m.received)} MB received`);
+      if (m.storing) prog.update(1, '· saving');
+      else if (m.total) prog.update(m.received / m.total, `${mb(m.received)}/${mb(m.total)} MB`);
+      else prog.update(null, `${mb(m.received)} MB`);
     } else if (m.type === 'share-done') finished.resolve();
     else if (m.type === 'share-failed') finished.reject(new Error(m.error || 'Sharing failed'));
   };
@@ -323,8 +326,14 @@ async function waitForShare(id) {
 }
 
 async function handleShare(id) {
+  const openedOn = location.hash;
   await waitForShare(id);
   const ok = await receiveShared();
+  // Moved on to something else while the files came in? Don't pull them away.
+  if (ok.length && location.hash !== openedOn) {
+    toast(`${ok.length} shared item${ok.length === 1 ? '' : 's'} added to the inbox`);
+    return;
+  }
   if (ok.length) {
     const daysShared = [...new Set(ok.map((i) => i.dayKey))];
     const target = daysShared.length === 1 && P.isSetUp() ? `#/day/${daysShared[0]}` : '#/inbox';

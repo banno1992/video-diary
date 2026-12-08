@@ -268,8 +268,11 @@ function namedImportCard() {
   const run = async (fileList) => {
     const files = [...fileList].filter((f) => /^(image|video)\//.test(f.type) || MEDIA_RE.test(f.name));
     if (!files.length) return toast('No photos or videos found there');
+    toast('Adding in the background. You can carry on using the app.', { ms: 4000 });
     const ok = await importWithProgress(files, { nameFirst: true });
     if (!ok.length) return;
+    // Only jump to the calendar/inbox if they're still on Settings.
+    const go = (hash) => { if (location.hash.startsWith('#/settings')) location.hash = hash; };
     const byName = ok.filter((i) => i.dateFrom === 'name').length;
     const other = ok.length - byName;
     const dated = `${byName} dated from file names${other ? `, ${other} from their own date` : ''}`;
@@ -277,12 +280,12 @@ function namedImportCard() {
       const n = await runAutofill(await planAutofill({ onlyIds: new Set(ok.map((i) => i.id)) }));
       if (n) {
         toast(`${dated}. Filling ${n} empty day${n === 1 ? '' : 's'} in the background…`, { ms: 6000 });
-        location.hash = '#/';
+        go('#/');
         return;
       }
     }
     toast(dated, { ms: 5000 });
-    location.hash = '#/inbox';
+    go('#/inbox');
   };
   const autoSwitch = toggleSwitch({
     checked: localStorage.getItem('autoFillNamed') !== '0',

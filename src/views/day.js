@@ -124,6 +124,7 @@ export async function dayView(key, params) {
       fileInput.value = '';
       if (files.length) {
         const added = await importWithProgress(files);
+        if (!el.isConnected) return; // left the editor while importing
         await renderCandidates();
         if (st.mode === 'none' && added.length === 1) await pickInboxItem(added[0]);
       }
@@ -1119,6 +1120,7 @@ export async function dayView(key, params) {
     const files = [...(e.dataTransfer?.files || [])];
     if (files.length) {
       const added = await importWithProgress(files);
+      if (!el.isConnected) return;
       await renderCandidates();
       if (added.length === 1) await pickInboxItem(added[0]);
     }

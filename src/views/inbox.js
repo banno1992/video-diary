@@ -5,7 +5,7 @@ import * as M from '../media.js';
 import * as G from '../google.js';
 import * as P from '../project.js';
 import { appState } from '../state.js';
-import { h, fill, toast, errorToast, progressDialog, objectUrl, confirmDialog, fmtTime, watchPicker } from '../ui.js';
+import { h, fill, toast, errorToast, progressDialog, backgroundProgress, keepAwake, objectUrl, confirmDialog, fmtTime, watchPicker } from '../ui.js';
 import { icon } from '../icons.js';
 import { fromKey, monthName, weekdayName } from '../dates.js';
 import { scanState, getMoments } from '../moments.js';
@@ -15,21 +15,42 @@ export function dayLabel(key) {
   return `${weekdayName(d.getDay(), true)} ${d.getDate()} ${monthName(d.getMonth(), true)} ${d.getFullYear()}`;
 }
 
-export async function importWithProgress(files, opts = {}) {
-  const prog = progressDialog('Adding to inbox');
-  try {
-    const added = await M.importFiles(files, {
-      ...opts,
-      onProgress: (i, n, name) => prog.update(n ? i / n : 1, name ? `Reading ${name}` : ''),
-    });
-    const sum = M.importSummary(added);
-    if (sum.text) toast(sum.text, sum.error ? { error: true, ms: 7000 } : {});
-    await appState.refreshInboxCount();
-    return sum.ok;
-  } finally {
-    prog.close();
-  }
+// Imports run in the background (a strip at the bottom, the app stays usable)
+// one batch at a time. Fires 'vd-inbox-changed' when a batch is in.
+let importChain = Promise.resolve();
+let importsRunning = 0;
+export function importWithProgress(files, opts = {}) {
+  importsRunning++;
+  const prog = backgroundProgress('Adding');
+  prog.update(null, importsRunning > 1 ? '(waiting)' : '');
+  const run = async () => {
+    const release = await keepAwake();
+    try {
+      const added = await M.importFiles(files, {
+        ...opts,
+        onProgress: (i, n) => prog.update(n ? i / n : 1, n ? `${Math.min(i + 1, n)}/${n}` : ''),
+      });
+      const sum = M.importSummary(added);
+      if (sum.text) toast(sum.text, sum.error ? { error: true, ms: 7000 } : {});
+      await appState.refreshInboxCount();
+      window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
+      return sum.ok;
+    } finally {
+      release();
+      prog.close();
+      importsRunning--;
+    }
+  };
+  const p = importChain.then(run, run);
+  importChain = p.catch(() => {});
+  return p;
 }
+export const isImporting = () => importsRunning > 0;
+
+// Closing the app mid-import would drop the files not read yet.
+window.addEventListener('beforeunload', (e) => {
+  if (importsRunning) { e.preventDefault(); e.returnValue = ''; }
+});
 
 export function importButtons(onAdded, { compact = false } = {}) {
   const fileInput = h('input', {
@@ -371,5 +392,8 @@ export async function inboxView() {
   });
 
   const unwatch = watchScanBadges(el);
-  return { el, cleanup: unwatch };
+  // An import started elsewhere (e.g. the day editor) finished: show it here.
+  const refresh = () => onAdded([true]);
+  window.addEventListener('vd-inbox-changed', refresh);
+  return { el, cleanup: () => { unwatch(); window.removeEventListener('vd-inbox-changed', refresh); } };
 }

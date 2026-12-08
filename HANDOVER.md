@@ -213,3 +213,24 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - `assetBlob()` turns a Drive 404 into a plain message.
 - **Repair (`views/day.js`, initial state):** if a saved clip or photo can't be loaded, the editor falls back to the original in the inbox (by `sourceId`), marks the day unsaved and shows "…originals were reloaded. Tap Save to fix the day." Photos reloaded this way have no `mediaId`, so saving prepares them again.
 - Tested: node unit test with stubbed Drive (edit during upload and during project.json write; old code rolled the day back, new code keeps it) and headless Chrome (deleted a saved photo blob, editor reloaded the original, Save made a new one).
+
+## 26. Imports run in the background with a floating pill (Claude, 8 Dec 2026)
+
+- Adding files no longer blocks the app with a modal. Progress shows as small dark **pills floating at the top centre** of the screen. They stack, and the app stays usable underneath.
+- `src/ui.js`:
+  - `stripStack()` is the fixed `.strip-stack` container the pills live in.
+  - `backgroundProgress(title)` has the same `update(f, text)` / `close()` interface as `progressDialog`.
+  - `keepAwake()` holds a Screen Wake Lock while long work runs (re-requested when the app becomes visible again) and returns a release function.
+  - `watchPicker()` now shows a "Getting files" pill instead of a modal, and gives up after 10 minutes.
+- `src/jobs.js`: the background save strip is now a pill in the same stack ("Saving 13 Feb +2 more"). The old bottom offsets for toasts and the FAB (`body.jobs-active …`) were removed.
+- `src/views/inbox.js` `importWithProgress()`:
+  - Uses a pill ("Adding 3/12").
+  - Batches run one at a time through a promise chain.
+  - Fires `vd-inbox-changed` when done. The inbox view listens to that, so it refreshes even if the import was started elsewhere.
+  - Warns on `beforeunload` while importing. New `isImporting()`.
+- Callers no longer act on stale screens:
+  - The day editor returns early if it was left during the import (`el.isConnected`).
+  - The named-file importer only navigates if the user is still on Settings.
+  - `handleShare` (main.js) only jumps to the day/inbox if the user hasn't moved on; otherwise it shows a toast.
+- Share flow (main.js `waitForShare` / `receiveShared`): both use pills now ("Receiving 3.2/40 MB", "Adding 2/5").
+- **Limitation:** Android pauses web apps that are minimised or have the screen locked. Work resumes when the app is reopened, unless Android has closed it in the meantime. In that case, re-add the files: duplicates are skipped. A web app can't run a foreground service, so a true background upload isn't possible.
