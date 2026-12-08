@@ -1,6 +1,6 @@
 // Service worker: makes the app work offline and receives files shared
 // from other apps (e.g. Google Photos > Share > Video Diary).
-const CACHE = 'video-diary-v8';
+const CACHE = 'video-diary-v9';
 // Smile/laugh models and their WebAssembly (~45 MB): kept across app updates.
 const MODEL_CACHE = 'video-diary-models-v1';
 const DB_NAME = 'video-diary'; // keep in sync with src/db.js

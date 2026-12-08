@@ -308,7 +308,7 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 ## 30. Adjacent-day calendar indicators, Dark Mode & WebAPK icon refresh (Antigravity, 8 Dec 2026)
 
 - **Empty calendar slot adjacent-day unused media indicators (`src/views/calendar.js`, `src/styles.css`):**
-  - When a calendar cell has no clip/photo assigned (`!day`), `renderCellContent()` checks `inboxByDay.get(addDays(k, -1))` (`nearPrev`) and `inboxByDay.get(addDays(k, 1))` (`nearNext`), rendering subtle inner sage edge indicators (`.near-edge.left` and/or `.near-edge.right` — a soft vertical gradient wash plus a slim `2.5px` sage pill bar below the date number) and adding `"Unused media on …"` to `cell.title`.
+  - When a calendar cell has no clip/photo assigned (`!day`), `renderCellContent()` checks `inboxByDay.get(addDays(k, -1))` (`nearPrev`) and `inboxByDay.get(addDays(k, 1))` (`nearNext`), adding `.near-l` and/or `.near-r` classes that render a soft ambient sage inner edge glow via `.cell::before` (`inset ±8px 0 10px -5px var(--near-glow)`, with no hard vertical bar) and adding `"Unused media on …"` to `cell.title`.
   - Tapping the empty cell opens Day Editor where `nearbySection()` already surfaces those unused clips/photos ready to pick.
   - `onJob` now refreshes `[k, addDays(k, -1), addDays(k, 1)]` so saving a day immediately updates neighbouring empty slots' edge indicators.
 - **Dark Mode toggle (`index.html`, `src/state.js`, `src/icons.js`, `src/views/settings.js`, `src/styles.css`):**
@@ -317,7 +317,7 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - Added `:root[data-theme="dark"]` ("Nocturnal Moss & Espresso") tokens (`--shell-bg: #23291e`, `--cream: #161814`, `--paper: #20231d`, `--sand: #2a2e26`, `--ink: #f0ebe1`, `color-scheme: dark`) and component refinements in `src/styles.css`.
 - **PWA icon refresh & WebAPK cache-busting (`public/icons/*-v2.png`, `public/manifest.webmanifest`, `index.html`, `public/sw.js`):**
   - Generated refined 4× supersampled Sage & Linen icons (upright geometric `1s` + 9:16 diary card with top calendar dots + apricot play badge) to versioned filenames (`icon-192-v2.png`, `icon-512-v2.png`, `maskable-512-v2.png`, alongside updated canonical files) so Android Chrome WebAPK and iOS refresh installed launcher icons immediately.
-  - Updated `public/sw.js` to `CACHE = 'video-diary-v7'` and switched `.webmanifest` requests to network-first (with cache fallback offline).
+  - Updated `public/sw.js` to switch `.webmanifest` requests to network-first (with cache fallback offline).
 
 ## 31. Inbox UX rework (Antigravity, 8 Dec 2026)
 
@@ -332,4 +332,4 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - Grouped dated day cards under collapsible **Month headers** (`December 2026` + day/item count pill + rotating chevron), with a **`Newest ↓` / `Oldest ↑`** sort toggle persisted in `localStorage.getItem('inboxSort')`. Claude's `"No date found (N)"` group stays pinned above all months when present.
 - **Tap-to-preview lightbox sheet (`openInboxPreviewModal` in `src/views/inbox.js`, `src/styles.css`):**
   - Tapping a tile on an unfilled day still jumps straight into Day Editor for speed, whereas tapping any tile on an already-filled or out-of-range day (`Extras` / `Used`) opens a preview bottom sheet with full video/photo playback and explicit actions: **Use for empty `<adjacent day>` ›**, **Open `<day>` in editor** / **Use for `<day>` instead**, **Move to date…** (via `dateDialog`), and **Remove from inbox**.
-  - Bumped `CACHE` in `public/sw.js` to `'video-diary-v8'`.
+  - Bumped `CACHE` in `public/sw.js` to `'video-diary-v9'`.

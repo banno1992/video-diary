@@ -326,8 +326,6 @@ export async function calendarView() {
     fill(cell,
       day?.thumb ? h('img', { src: day.thumb, alt: '', class: 'cell-img', loading: 'lazy' }) : null,
       day ? h('div', { class: 'cell-scrim', 'aria-hidden': 'true' }) : null,
-      !day && nearPrev ? h('span', { class: 'near-edge left', 'aria-hidden': 'true' }) : null,
-      !day && nearNext ? h('span', { class: 'near-edge right', 'aria-hidden': 'true' }) : null,
       pend ? h('span', { class: 'cell-saving', 'aria-label': 'Saving' }) : null,
       h('span', { class: 'num' }, fromKey(k).getDate()),
       !day && n ? h('span', { class: 'dot', title: `${n} waiting in inbox` }, n) : null,
