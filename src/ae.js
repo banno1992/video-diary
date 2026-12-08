@@ -67,6 +67,7 @@ export function buildAeScript(project, from, to) {
       x: +(o.x * W).toFixed(2),
       y: +(o.y * H).toFixed(2),
       shadow: o.shadow,
+      backdrop: !!o.backdrop,
     },
     days: entries,
   };
@@ -147,6 +148,7 @@ function addCtl(match, name, value) {
   return e;
 }
 addCtl("ADBE Checkbox Control", "Show Date", D.text.visible ? 1 : 0);
+addCtl("ADBE Checkbox Control", "Pill Backdrop", D.text.backdrop ? 1 : 0);
 addCtl("ADBE Slider Control", "Font Size", D.text.size);
 addCtl("ADBE Point Control", "Position", [D.text.x, baseline]);
 addCtl("ADBE Color Control", "Colour", D.text.color);
@@ -186,7 +188,33 @@ var sh = tl.property("ADBE Effect Parade").addProperty("ADBE Drop Shadow");
 sh.property("ADBE Drop Shadow-0003").setValue(180);
 sh.property("ADBE Drop Shadow-0004").setValue(Math.round(D.text.size * 0.04));
 sh.property("ADBE Drop Shadow-0005").setValue(Math.round(D.text.size * 0.25));
-sh.property("ADBE Drop Shadow-0002").expression = C + '("Shadow Opacity")("Slider") * 2.55;';
+sh.property("ADBE Drop Shadow-0002").expression = 'var c = ' + C + '; c("Pill Backdrop")("Checkbox") ? 0 : c("Shadow Opacity")("Slider") * 2.55;';
+
+// Parametric pill backdrop behind the Date text layer (auto-sizes to text bounds).
+var bg = comp.layers.addShape();
+bg.name = "Date Pill Backdrop";
+bg.moveAfter(tl);
+var grp = bg.property("ADBE Root Vectors Group").addProperty("ADBE Vector Group");
+grp.name = "Pill";
+var vecs = grp.property("ADBE Vectors Group");
+var rect = vecs.addProperty("ADBE Vector Shape - Rect");
+rect.property("ADBE Vector Rect Size").expression =
+  'var c = ' + C + ';\\n' +
+  'var t = thisComp.layer("Date (set the font in the Character panel)");\\n' +
+  'var r = t.sourceRectAtTime(time, false);\\n' +
+  'var fs = c("Font Size")("Slider");\\n' +
+  'r.width > 0 ? [Math.max(r.width, fs) + fs * 1.3, r.height + fs * 0.72] : [0, 0];';
+rect.property("ADBE Vector Rect Position").expression =
+  'var t = thisComp.layer("Date (set the font in the Character panel)");\\n' +
+  'var r = t.sourceRectAtTime(time, false);\\n' +
+  '[r.left + r.width / 2, r.top + r.height / 2];';
+rect.property("ADBE Vector Rect Roundness").expression = C + '("Font Size")("Slider") * 0.9;';
+var bgFill = vecs.addProperty("ADBE Vector Graphic - Fill");
+bgFill.property("ADBE Vector Fill Color").setValue([0.102, 0.094, 0.078]);
+var bgXf = bg.property("ADBE Transform Group");
+bgXf.property("ADBE Position").expression = C + '("Position")("Point");';
+bgXf.property("ADBE Opacity").expression = 'var c = ' + C + '; c("Show Date")("Checkbox") * c("Pill Backdrop")("Checkbox") * 54;';
+
 ctl.moveToBeginning();
 
 app.endUndoGroup();

@@ -257,3 +257,26 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - `media.js`: `dateFromName()` accepts `.` separators (`2025.01.31`), `dateFromOwnName()` stores sequence numbers in seconds instead of clamping at 59 minutes, and `sniffImageType()` checks explicit HEIF `ftyp` brands so extensionless MP4/MOV files from the Android Files picker aren't misidentified as HEIC.
   - `public/sw.js`: closes `IDBDatabase` handles after `storeShared` and `setShareStatus` transactions; bumped `CACHE` to `video-diary-v5`.
   - `vite.config.js`: serves `/mediapipe/{vision,audio}/*_module_internal.{js,wasm}` directly from `node_modules` during `vite dev` so smile/laugh detection works in development too.
+
+## 28. UI/UX polish pass (Antigravity, 8 Dec 2026)
+
+- **Floating background pills repositioned (`src/styles.css`):**
+  - Mobile: `.strip-stack` now sits cleanly above the bottom toast/FAB zone (`bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 70px); max-width: min(92vw, 340px)`) so background save/import pills never cover the top bar, hero titles, bottom tab bar, FAB, or per-day saved toasts.
+  - Desktop (`≥ 860px`): `.strip-stack` anchors bottom-left (`bottom: 24px; left: 24px`), completely clear of the top-center `.desknav`, bottom-center `.toast`, and bottom-right `.sheet-fab`.
+  - Individual `"Saved <day> ✓"` progress toasts in `src/jobs.js` are intentionally preserved per user preference.
+- **Gapless double-buffered Watch player & clearer Export hierarchy (`src/views/watch.js`, `src/views/export.js`):**
+  - `openWatchModal()` now uses a two-slot double buffer (`[makeVideo(), makeVideo()]` + pre-decoded `ImageBitmap`s): while the active day plays its 1-second window, the standby slot fetches and decodes frame 0 of the next day so transitions swap synchronously in the same `requestAnimationFrame` tick without black flashes. Pause/resume also preserves `pausedElapsed`.
+  - `views/export.js`: restored **`Render & save <duration> MP4`** as the primary CTA (`btn primary full lg`), clarified the half-size render as **`Quick 540p preview (<duration>)`** (`btn sand full`) plus **`Open instant player (no render)`**, and kept `blob` on `preview` so the 540p preview card offers **`Save 540p MP4`** and **`Share…`** directly.
+- **Day Editor control order, touch framing hint & scrubber pins (`src/views/day.js`, `src/scrubber.js`, `src/styles.css`):**
+  - Reordered `controls` to `scrubCard / photoCard → saveRow() → optionsCard → clearRow()` so trimming/arranging sits directly beside the preview and Save follows naturally.
+  - Shows `"· pinch or drag picture"` next to `Zoom 1.00×` on coarse-pointer touchscreens, and keeps `zoomSlider` visible whenever `!coarse || matchMedia('(any-pointer: fine)').matches` (supporting desktop, VMs, and hybrid touchscreen laptops).
+  - Moved `.strip-pins` above `.strip-window` (`z-index: 2` + crisp dark ring/shadow) so the sage window border never covers numbered best-moment badges, and formatted `.moment-chip` timestamps (`4.2s` / `1m 04.2s`) consistently with the `startLabel` readout above them.
+- **Settings info dropdown, Welcome date range & Calendar Auto-fill (`src/views/settings.js`, `src/views/calendar.js`, `src/icons.js`, `src/styles.css`):**
+  - `namedImportCard()` in Settings now tucks all instructional prose & Android Drive picker tips inside an on-demand **`How it works`** (`icon('info')`) `.info-drawer` dropdown (collapsed by default).
+  - First-run `setupView()` in `views/calendar.js` now uses neutral placeholder text (`"e.g. Our Year in Seconds"`) and **Start date + End date** pickers with a live day-span readout (matching Settings).
+  - Calendar's Today / Waiting banner now surfaces a quick **`Auto-fill`** pill button whenever 2 or more empty days have media waiting in the inbox.
+- **Sage & Linen PWA icons & After Effects pill backdrop (`public/icons/*`, `public/sw.js`, `src/ae.js`):**
+  - Regenerated `icon-192.png`, `icon-512.png`, and `maskable-512.png` (4× supersampled) in the Sage & Linen palette (`#839562` sage field, `#faf4eb` 9:16 diary card, `#e6924f` apricot play badge, `#27241e` `1s` mark) matching `manifest.webmanifest`, and bumped `CACHE` in `public/sw.js` to `'video-diary-v6'`.
+  - Updated `buildAeScript()` in `src/ae.js` to export `overlay.backdrop`, add a `"Pill Backdrop"` checkbox to `"Date Controls"`, suppress Drop Shadow when active (matching `compose.js`), and create a parametric `"Date Pill Backdrop"` shape layer auto-sized via `sourceRectAtTime(time, false)`.
+- **Note for next session:** `src/views/inbox.js` (including video `✨` badges and broader Inbox UX rework) was intentionally left untouched for a separate dedicated discussion.
+

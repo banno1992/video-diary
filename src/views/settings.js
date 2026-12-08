@@ -334,18 +334,37 @@ function namedImportCard() {
   watchPicker(filesInput);
   watchPicker(folderInput);
   const touch = matchMedia('(pointer: coarse)').matches;
+  let infoOpen = false;
+  const infoDrawer = h('div', { class: 'info-drawer small muted', hidden: true },
+    h('p', {},
+      'For clips and photos already named by date, like ',
+      h('code', {}, '20250131.mp4'), ' or ', h('code', {}, '2025-01-31_02.jpg'),
+      '. The date comes from the file name first (falling back to the photo or video\'s own capture date if unnamed). Numbered files from the same day stay in order, and anything already in your inbox is skipped.'),
+    h('p', {},
+      'When auto-fill is on, videos are cut at their best 1-second moment and photo days get up to 4 photos. Existing saved days are never overwritten, and you can edit any day afterwards.'),
+    touch && h('p', {},
+      'Tip: in the file picker, tap ☰ (top left) and choose Drive to pick straight from a Google Drive folder. Long-press one file, then tap the others (or ⋮ › Select all).'),
+  );
+  const infoBtn = h('button', {
+    type: 'button',
+    class: 'info-pill-btn',
+    'aria-expanded': 'false',
+    onclick: () => {
+      infoOpen = !infoOpen;
+      infoDrawer.hidden = !infoOpen;
+      infoBtn.setAttribute('aria-expanded', String(infoOpen));
+      infoBtn.classList.toggle('active', infoOpen);
+    },
+  }, icon('info', 13), h('span', {}, 'How it works'));
+
   return h('section', { class: 'card stack-sm' },
-    h('span', { class: 'section-kicker' }, 'Import files named by date'),
-    h('p', { class: 'muted small' },
-      'For clips and photos you\'ve already named by date, like 20250131.mp4 or 20250131_02.jpg. ',
-      'The date comes from the file name first. If a name has no date, the photo or video\'s own date is used. ',
-      'Numbered files from the same day stay in order, and anything already in your inbox is skipped.'),
-    touch && h('p', { class: 'muted small' }, 'Tip: in the file picker, tap ☰ (top left) and choose Drive to pick straight from a Google Drive folder. Long-press one file, then tap the others (or ⋮ › Select all).'),
+    h('div', { class: 'row between' },
+      h('span', { class: 'section-kicker' }, 'Import files named by date'),
+      infoBtn,
+    ),
+    infoDrawer,
     h('div', { class: 'list-row' },
-      h('div', {},
-        h('span', { class: 'small', style: { fontWeight: '600' } }, 'Fill empty days automatically'),
-        h('p', { class: 'muted small', style: { margin: '2px 0 0' } }, 'Videos are cut at their best moment; photo days get up to 4 photos. You can edit any day afterwards.'),
-      ),
+      h('span', { class: 'small', style: { fontWeight: '600' } }, 'Auto-fill empty days on import'),
       autoSwitch,
     ),
     h('div', { class: 'row wrap' },

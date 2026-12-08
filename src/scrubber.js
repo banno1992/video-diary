@@ -27,7 +27,7 @@ export function createScrubber({ blob, duration, start = 0, windowLen = 1, onScr
   const shadeR = h('div', { class: 'strip-shade' });
   const pins = h('div', { class: 'strip-pins' });
   const tooltip = h('div', { class: 'strip-tooltip', hidden: true });
-  const bar = h('div', { class: 'strip', style: { height: `${STRIP_H}px` } }, strip, shadeL, shadeR, pins, win, head);
+  const bar = h('div', { class: 'strip', style: { height: `${STRIP_H}px` } }, strip, shadeL, shadeR, win, pins, head);
   const el = h('div', { class: 'strip-wrap' }, tooltip, bar);
 
   const maxStart = () => Math.max(0, duration - windowLen);

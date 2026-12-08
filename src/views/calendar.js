@@ -1,12 +1,13 @@
 import * as P from '../project.js';
 import * as M from '../media.js';
 import { appState } from '../state.js';
-import { h, fill, errorToast } from '../ui.js';
+import { h, fill, toast, errorToast, confirmDialog } from '../ui.js';
 import { icon } from '../icons.js';
-import { rangeKeys, fromKey, monthName, weekdayName, todayKey, addDays } from '../dates.js';
+import { rangeKeys, fromKey, diffDays, monthName, weekdayName, todayKey, addDays } from '../dates.js';
 import { usedSourceIds } from './inbox.js';
 import { nextDayToFill } from './day.js';
 import { openWatchModal } from './watch.js';
+import { planAutofill, runAutofill } from '../autofill.js';
 import * as J from '../jobs.js';
 
 function welcomeIllustration() {
@@ -37,37 +38,69 @@ function setupView() {
   const titleInput = h('input', {
     type: 'text',
     class: 'pill-input',
-    placeholder: "e.g. Maya's First Year",
+    placeholder: 'e.g. Our Year in Seconds',
     value: P.get().settings.title === 'Video Diary' ? '' : P.get().settings.title,
   });
-  const dateInput = h('input', { type: 'date', class: 'pill-input', required: true, value: todayKey() });
-  const lengthSel = h('select', { class: 'pill-input', value: '365' },
-    h('option', { value: '365' }, '365 days (one year)'),
-    h('option', { value: '366' }, '366 days (inc. first birthday)'),
-  );
+  const initialStart = todayKey();
+  const startInput = h('input', {
+    type: 'date',
+    class: 'pill-input',
+    required: true,
+    value: initialStart,
+    onchange: () => {
+      if (startInput.value && (!endInput.value || endInput.value < startInput.value)) {
+        endInput.value = addDays(startInput.value, 364);
+      }
+      updateSpan();
+    },
+  });
+  const endInput = h('input', {
+    type: 'date',
+    class: 'pill-input',
+    required: true,
+    value: addDays(initialStart, 364),
+    onchange: () => updateSpan(),
+  });
+  const spanNote = h('p', { class: 'muted small' });
+  const calcLength = () => (startInput.value && endInput.value ? diffDays(startInput.value, endInput.value) + 1 : 0);
+  function updateSpan() {
+    const n = calcLength();
+    if (!startInput.value || !endInput.value) { spanNote.textContent = ''; return; }
+    if (n < 1) { spanNote.textContent = 'End date must be on or after the start date.'; return; }
+    const years = n / 365.25;
+    const approx = years >= 0.95
+      ? ` (about ${years.toFixed(years % 1 < 0.05 || years % 1 > 0.95 ? 0 : 1)} year${Math.round(years) === 1 ? '' : 's'})`
+      : '';
+    spanNote.textContent = `${n} day${n === 1 ? '' : 's'}${approx} · change or extend anytime in Settings`;
+  }
+  updateSpan();
 
   return h('section', { class: 'welcome' },
     welcomeIllustration(),
     h('div', { class: 'welcome-copy' },
       h('h1', {}, 'One Second,', h('br'), 'Every Day.'),
-      h('p', { class: 'muted' }, 'Collect a single favourite second each day and stitch a year of memories into a keepsake film.'),
+      h('p', { class: 'muted' }, 'Collect a single favourite second each day and stitch your memories into a keepsake film.'),
     ),
     h('div', { class: 'welcome-form' },
       h('label', { class: 'field' }, h('span', {}, 'Diary name (optional)'), titleInput),
       h('div', { class: 'grid-2' },
-        h('label', { class: 'field' }, h('span', {}, 'Start date'), dateInput),
-        h('label', { class: 'field' }, h('span', {}, 'Length'), lengthSel),
+        h('label', { class: 'field' }, h('span', {}, 'Start date'), startInput),
+        h('label', { class: 'field' }, h('span', {}, 'End date'), endInput),
       ),
+      spanNote,
     ),
     h('div', { class: 'welcome-cta' },
       h('button', {
         class: 'btn primary full lg',
         onclick: async () => {
-          if (!dateInput.value) return errorToast(new Error('Pick a start date first.'));
+          if (!startInput.value || !endInput.value) return errorToast(new Error('Pick a start and end date first.'));
+          const len = calcLength();
+          if (len < 1) return errorToast(new Error('The end date must be on or after the start date.'));
+          if (len > 3660) return errorToast(new Error("That's more than 10 years — pick an earlier end date."));
           await P.updateSettings({
             title: titleInput.value.trim() || 'Video Diary',
-            startDate: dateInput.value,
-            length: Number(lengthSel.value),
+            startDate: startInput.value,
+            length: len,
           });
           if (location.hash !== '#/') location.hash = '#/';
           else window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -176,10 +209,29 @@ export async function calendarView() {
     },
   }, icon('plus', 18), fabText);
 
+  async function promptAutofill() {
+    const plan = await planAutofill();
+    if (!plan.length) return toast('No empty days have media waiting in the inbox');
+    const clips = plan.filter((p) => p.kind === 'clip').length;
+    if (!(await confirmDialog(
+      `Auto-fill ${plan.length} empty day${plan.length === 1 ? '' : 's'} from your inbox? ` +
+      `${clips ? `${clips} get${clips === 1 ? 's' : ''} its video's best moment` : ''}${clips && plan.length - clips ? ', ' : ''}` +
+      `${plan.length - clips ? `${plan.length - clips} get${plan.length - clips === 1 ? 's' : ''} up to 4 photos` : ''}. ` +
+      'Saved days are left untouched, and you can adjust any day afterwards.',
+      `Auto-fill ${plan.length}`,
+      { title: 'Auto-fill empty days' },
+    ))) return;
+    const n = await runAutofill(plan);
+    toast(`Filling ${n} day${n === 1 ? '' : 's'} in the background…`, { ms: 5000 });
+  }
+
   function renderBannerAndFab() {
     const todayFilled = !!P.getDay(today) || J.isPending(today);
     const todayWaiting = inboxByDay.get(today) || 0;
     const missingPast = keys.filter((k) => k < today && !P.getDay(k) && !J.isPending(k)).length;
+    const autoFillBtn = waitingDaysCount >= 2
+      ? h('button', { class: 'pill-cta sand', onclick: promptAutofill, title: 'Auto-fill all waiting empty days' }, icon('sparkle', 12), h('span', {}, 'Auto-fill'))
+      : null;
 
     let bannerCard = null;
     if (todayInRange && !todayFilled) {
@@ -190,12 +242,17 @@ export async function calendarView() {
           h('span', { class: 'status-dot apricot' }),
           h('div', { class: 'today-banner-text' },
             h('strong', {}, `Today · ${label}`),
-            h('span', { class: 'muted small' }, todayWaiting
-              ? `${todayWaiting} clip${todayWaiting === 1 ? '' : 's'} waiting in your inbox`
-              : missingPast ? `${missingPast} past day${missingPast === 1 ? '' : 's'} still empty` : "Ready for today's second"),
+            h('span', { class: 'muted small' }, waitingDaysCount >= 2
+              ? `${waitingDaysCount} days ready from your inbox`
+              : todayWaiting
+                ? `${todayWaiting} clip${todayWaiting === 1 ? '' : 's'} waiting in your inbox`
+                : missingPast ? `${missingPast} past day${missingPast === 1 ? '' : 's'} still empty` : "Ready for today's second"),
           ),
         ),
-        h('a', { class: 'pill-cta apricot', href: `#/day/${today}` }, 'Pick second'),
+        h('div', { class: 'today-banner-actions' },
+          autoFillBtn,
+          h('a', { class: 'pill-cta apricot', href: `#/day/${today}` }, 'Pick second'),
+        ),
       );
     } else if (waitingDaysCount > 0) {
       bannerCard = h('div', { class: 'card today-banner' },
@@ -206,13 +263,16 @@ export async function calendarView() {
             h('span', { class: 'muted small' }, `${waitingItems.length} waiting item${waitingItems.length === 1 ? '' : 's'} sorted by date`),
           ),
         ),
-        h('button', {
-          class: 'pill-cta sage',
-          onclick: async () => {
-            const k = await nextDayToFill('0000-00-00');
-            if (k) location.hash = `#/day/${k}`;
-          },
-        }, 'Fill next ›'),
+        h('div', { class: 'today-banner-actions' },
+          autoFillBtn,
+          h('button', {
+            class: 'pill-cta sage',
+            onclick: async () => {
+              const k = await nextDayToFill('0000-00-00');
+              if (k) location.hash = `#/day/${k}`;
+            },
+          }, 'Fill next ›'),
+        ),
       );
     } else if (missingPast > 0) {
       bannerCard = h('div', { class: 'card today-banner' },

@@ -314,7 +314,8 @@ export async function dayView(key, params) {
   const momentsEl = h('div', { class: 'moments' });
   const fmtT = (t) => {
     const tenths = Math.max(0, Math.round(t * 10));
-    return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
+    if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+    return `${Math.floor(tenths / 600)}m ${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}s`;
   };
   function renderMoments() {
     if (st.mode !== 'video' || st.isCut) return momentsEl.replaceChildren();
@@ -612,20 +613,21 @@ export async function dayView(key, params) {
     syncPlayVisual();
     syncZoomSlider();
 
-    // Phones pinch the preview to zoom, so the slider is only for mouse users.
-    const touch = matchMedia('(pointer: coarse)').matches;
+    // Touchscreens pinch or drag the preview directly; show the slider whenever a fine pointer exists (or pointer isn't coarse).
+    const coarse = matchMedia('(pointer: coarse)').matches;
+    const fine = !coarse || matchMedia('(any-pointer: fine)').matches;
     const zoomBlock = h('div', { class: 'zoom-block' },
-      h('div', { class: 'row between' },
-        h('span', { class: 'small muted' }, 'Zoom ', zoomVal),
+      h('div', { class: 'row between wrap' },
+        h('span', { class: 'small muted' }, 'Zoom ', zoomVal, coarse ? ' · pinch or drag picture' : ''),
         h('button', {
           class: 'link-btn',
           onclick: () => {
             setView({ ...DEFAULT_VIEW });
             toast('Framing reset');
           },
-        }, icon('reset', 13), h('span', {}, touch ? 'Reset framing' : 'Reset')),
+        }, icon('reset', 13), h('span', {}, coarse ? 'Reset framing' : 'Reset')),
       ),
-      !touch && zoomSlider,
+      fine && zoomSlider,
     );
 
     if (st.mode === 'video') {
@@ -691,7 +693,7 @@ export async function dayView(key, params) {
         zoomBlock,
       );
 
-      fill(controls, saveRow(), scrubCard, optionsCard, clearRow());
+      fill(controls, scrubCard, saveRow(), optionsCard, clearRow());
     } else if (st.mode === 'photos') {
       const p = st.photos[st.active];
       const photoCard = h('div', { class: 'card stack-sm' },
@@ -764,7 +766,7 @@ export async function dayView(key, params) {
       );
 
       const optionsCard = h('div', { class: 'card stack-sm' }, zoomBlock);
-      fill(controls, saveRow(), photoCard, optionsCard, clearRow());
+      fill(controls, photoCard, saveRow(), optionsCard, clearRow());
     }
   }
 

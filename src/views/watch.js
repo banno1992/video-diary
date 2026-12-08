@@ -30,11 +30,17 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
   let closed = false;
   let raf = 0;
   let startTime = performance.now();
+  let pausedElapsed = 0;
+  let hasPainted = false;
 
   const canvas = h('canvas', { width: PW, height: PH, class: 'watch-canvas' });
   const ctx = canvas.getContext('2d');
-  const video = h('video', { playsInline: true, muted, preload: 'auto', class: 'hidden-video' });
-  video.setAttribute('playsinline', '');
+  const makeVideo = () => {
+    const v = h('video', { playsInline: true, muted: true, preload: 'auto', class: 'hidden-video' });
+    v.setAttribute('playsinline', '');
+    return v;
+  };
+  const videos = [makeVideo(), makeVideo()];
 
   const sub = h('p', { class: 'watch-sub' }, '');
   const bars = filledKeys.length <= 40
@@ -56,7 +62,8 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
     'aria-label': 'Toggle sound',
     onclick: () => {
       muted = !muted;
-      video.muted = muted;
+      const cur = slots[activeSlot];
+      if (cur.kind === 'clip') cur.video.muted = muted || !cur.audio;
       soundBtn.replaceChildren(icon(muted ? 'volOff' : 'volOn', 18));
     },
   }, icon(muted ? 'volOff' : 'volOn', 18));
@@ -90,55 +97,135 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
     stage,
     h('p', { class: 'watch-hint' }, 'Tap left / right to skip · tap centre to pause'),
   ));
-  document.body.append(modal, video);
+  document.body.append(modal, ...videos);
 
-  // Active day media state
-  let current = null; // { kind: 'clip', view, url } | { kind: 'photos', photos: [{ bitmap, view, motion }] } | { kind: 'missing' }
-  let loadSeq = 0;
+  // Two-slot double buffer: while slots[activeSlot] plays the current second,
+  // slots[1 - activeSlot] preloads and decodes the first frame of the next day.
+  const createSlot = (v) => ({
+    video: v, index: -1, key: null, kind: 'loading',
+    view: null, audio: true, url: null, photos: null, seq: 0, ready: false,
+  });
+  const slots = [createSlot(videos[0]), createSlot(videos[1])];
+  let activeSlot = 0;
 
-  function disposeCurrent() {
-    video.pause();
-    video.removeAttribute('src');
-    if (current?.url) URL.revokeObjectURL(current.url);
-    if (current?.photos) current.photos.forEach((p) => p.bitmap?.close?.());
-    current = null;
+  function normIndex(i) {
+    return ((i % filledKeys.length) + filledKeys.length) % filledKeys.length;
   }
 
-  async function loadIndex(i) {
-    const seq = ++loadSeq;
-    disposeCurrent();
-    idx = (i + filledKeys.length) % filledKeys.length;
-    const key = filledKeys[idx];
-    const day = P.getDay(key);
-    sub.textContent = `Day ${idx + 1} of ${filledKeys.length} · ${shortDate(key)}`;
-    updateBars(0);
+  function disposeSlot(slot) {
+    slot.seq++;
+    slot.video.pause();
+    slot.video.muted = true;
+    slot.video.removeAttribute('src');
+    if (slot.url) { URL.revokeObjectURL(slot.url); slot.url = null; }
+    if (slot.photos) { slot.photos.forEach((p) => p.bitmap?.close?.()); slot.photos = null; }
+    slot.index = -1;
+    slot.key = null;
+    slot.kind = 'loading';
+    slot.view = null;
+    slot.audio = true;
+    slot.ready = false;
+  }
+
+  function startActiveSlot(slot) {
+    startTime = performance.now();
+    pausedElapsed = 0;
+    if (slot.kind === 'clip') {
+      const v = slot.video;
+      if (v.currentTime > 0.01) v.currentTime = 0;
+      v.muted = muted || !slot.audio;
+      if (playing) v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+    }
+    // Preload the following day into the standby slot during this 1s window.
+    const standby = slots[1 - activeSlot];
+    const nextIdx = normIndex(slot.index + 1);
+    if (standby.index !== nextIdx) prepareSlot(standby, nextIdx);
+  }
+
+  async function prepareSlot(slot, targetIdx) {
+    const ni = normIndex(targetIdx);
+    disposeSlot(slot);
+    const seq = slot.seq;
+    slot.index = ni;
+    slot.key = filledKeys[ni];
+    const day = P.getDay(slot.key);
 
     try {
       if (day?.clip) {
         const blob = await S.assetBlob(day.clip.mediaId);
-        if (closed || seq !== loadSeq) return;
-        const url = URL.createObjectURL(blob);
-        current = { kind: 'clip', view: day.clip.view, audio: day.clip.audio !== false, url };
-        video.src = url;
-        video.currentTime = 0;
-        video.muted = muted || !current.audio;
-        if (playing) video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+        if (closed || slot.seq !== seq) return;
+        if (!blob) {
+          slot.kind = 'missing';
+        } else {
+          const url = URL.createObjectURL(blob);
+          slot.url = url;
+          slot.view = day.clip.view;
+          slot.audio = day.clip.audio !== false;
+          slot.kind = 'clip';
+          const v = slot.video;
+          v.muted = true;
+          v.src = url;
+          v.currentTime = 0;
+          if (v.readyState < 2) {
+            await new Promise((resolve) => {
+              const timer = setTimeout(resolve, 4000);
+              const done = () => {
+                clearTimeout(timer);
+                v.removeEventListener('loadeddata', done);
+                v.removeEventListener('error', done);
+                resolve();
+              };
+              v.addEventListener('loadeddata', done, { once: true });
+              v.addEventListener('error', done, { once: true });
+              v.load();
+            });
+          }
+          if (closed || slot.seq !== seq) return;
+          if (v.error) slot.kind = 'missing';
+        }
       } else if (day?.photos?.length) {
         const photos = [];
         for (const p of day.photos) {
           const bmp = await M.loadBitmap(await S.assetBlob(p.mediaId));
-          if (closed || seq !== loadSeq) { bmp.close(); photos.forEach((x) => x.bitmap.close()); return; }
+          if (closed || slot.seq !== seq) {
+            bmp.close();
+            photos.forEach((x) => x.bitmap.close());
+            return;
+          }
           photos.push({ bitmap: bmp, view: p.view, motion: p.motion || 'in' });
         }
-        current = { kind: 'photos', photos };
+        slot.photos = photos;
+        slot.kind = 'photos';
       } else {
-        current = { kind: 'missing' };
+        slot.kind = 'missing';
       }
     } catch {
-      if (closed || seq !== loadSeq) return;
-      current = { kind: 'missing' };
+      if (closed || slot.seq !== seq) return;
+      slot.kind = 'missing';
     }
-    startTime = performance.now();
+
+    slot.ready = true;
+    if (!closed && slots[activeSlot] === slot) startActiveSlot(slot);
+  }
+
+  function activateIndex(targetIdx) {
+    const ni = normIndex(targetIdx);
+    idx = ni;
+    const key = filledKeys[idx];
+    sub.textContent = `Day ${idx + 1} of ${filledKeys.length} · ${shortDate(key)}`;
+    updateBars(0);
+
+    const otherIdx = 1 - activeSlot;
+    const standby = slots[otherIdx];
+    if (standby.index === ni) {
+      disposeSlot(slots[activeSlot]);
+      activeSlot = otherIdx;
+      if (standby.ready) startActiveSlot(standby);
+      return;
+    }
+
+    disposeSlot(slots[activeSlot]);
+    prepareSlot(slots[activeSlot], ni);
   }
 
   function updateBars(prog) {
@@ -153,60 +240,83 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
   }
 
   function togglePlay() {
-    playing = !playing;
-    playBtn.replaceChildren(icon(playing ? 'pause' : 'play', 18));
-    if (current?.kind === 'clip') {
-      if (playing) video.play().catch(() => {});
-      else video.pause();
+    if (playing) {
+      pausedElapsed = Math.max(0, (performance.now() - startTime) / 1000);
+      playing = false;
+    } else {
+      startTime = performance.now() - pausedElapsed * 1000;
+      playing = true;
     }
-    if (playing) startTime = performance.now();
+    playBtn.replaceChildren(icon(playing ? 'pause' : 'play', 18));
+    const cur = slots[activeSlot];
+    if (cur.ready && cur.kind === 'clip') {
+      if (playing) cur.video.play().catch(() => {});
+      else cur.video.pause();
+    }
   }
 
   function jump(next) {
-    loadIndex(next);
+    activateIndex(next);
   }
 
   function tick(now) {
     if (closed) return;
     raf = requestAnimationFrame(tick);
-    const key = filledKeys[idx];
-    const elapsed = playing ? (now - startTime) / 1000 : 0;
 
-    drawEmpty(ctx, PW, PH);
-    if (current?.kind === 'clip') {
-      if (video.readyState >= 2) {
-        drawSource(ctx, video, video.videoWidth, video.videoHeight, PW, PH, current.view);
+    let cur = slots[activeSlot];
+    let elapsed = playing ? Math.max(0, (now - startTime) / 1000) : pausedElapsed;
+
+    // Swap synchronously at the end of a second so the preloaded slot paints immediately.
+    if (cur.ready && playing) {
+      const doneClip = cur.kind === 'clip' && (
+        elapsed >= 1.02 || (cur.video.readyState >= 2 && (cur.video.ended || cur.video.currentTime >= 0.985))
+      );
+      const doneOther = (cur.kind === 'photos' || cur.kind === 'missing') && elapsed >= 1.0;
+      if (doneClip || doneOther) {
+        activateIndex(idx + 1);
+        cur = slots[activeSlot];
+        elapsed = playing ? Math.max(0, (now - startTime) / 1000) : 0;
       }
-      const prog = playing ? Math.min(1, video.readyState >= 2 ? video.currentTime : elapsed) : 0;
+    }
+
+    if (!cur.ready) {
+      if (!hasPainted) drawEmpty(ctx, PW, PH);
+      return; // keep last frame visible while a manual skip finishes loading
+    }
+
+    const key = filledKeys[idx];
+    if (cur.kind === 'clip') {
+      if (cur.video.readyState >= 2) {
+        drawEmpty(ctx, PW, PH);
+        drawSource(ctx, cur.video, cur.video.videoWidth, cur.video.videoHeight, PW, PH, cur.view);
+        drawOverlay(ctx, project.overlay, key, project.settings.startDate, PW, PH);
+        hasPainted = true;
+      } else if (!hasPainted) {
+        drawEmpty(ctx, PW, PH);
+      }
+      const prog = Math.min(1, cur.video.readyState >= 2 ? cur.video.currentTime : elapsed);
       updateBars(prog);
-      if (playing && (elapsed >= 1.05 || (video.readyState >= 2 && (video.ended || video.currentTime >= 0.98)))) {
-        loadIndex(idx + 1);
-        return;
-      }
-    } else if (current?.kind === 'photos' && current.photos.length) {
+    } else if (cur.kind === 'photos' && cur.photos?.length) {
+      drawEmpty(ctx, PW, PH);
       const t = Math.min(0.999, Math.max(0, elapsed));
-      const { index, progress } = photoAt(current.photos, t);
-      const p = current.photos[index];
-      const z = kenBurnsZoom(p.view, p.motion, project.settings.kenBurns, progress, current.photos.length);
+      const { index, progress } = photoAt(cur.photos, t);
+      const p = cur.photos[index];
+      const z = kenBurnsZoom(p.view, p.motion, project.settings.kenBurns, progress, cur.photos.length);
       drawSource(ctx, p.bitmap, p.bitmap.width, p.bitmap.height, PW, PH, { ...p.view, zoom: z });
+      drawOverlay(ctx, project.overlay, key, project.settings.startDate, PW, PH);
+      hasPainted = true;
       updateBars(t);
-      if (playing && elapsed >= 1.0) {
-        loadIndex(idx + 1);
-        return;
-      }
-    } else if (current?.kind === 'missing') {
+    } else if (cur.kind === 'missing') {
       ctx.fillStyle = '#27241e';
       ctx.fillRect(0, 0, PW, PH);
       ctx.fillStyle = '#bfb8ab';
       ctx.font = '24px system-ui';
       ctx.textAlign = 'center';
       ctx.fillText('Clip stored on another device', PW / 2, PH / 2);
-      if (playing && elapsed >= 1.0) {
-        loadIndex(idx + 1);
-        return;
-      }
+      drawOverlay(ctx, project.overlay, key, project.settings.startDate, PW, PH);
+      hasPainted = true;
+      updateBars(Math.min(1, elapsed));
     }
-    drawOverlay(ctx, project.overlay, key, project.settings.startDate, PW, PH);
   }
 
   const onKey = (e) => {
@@ -222,11 +332,13 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
     closed = true;
     cancelAnimationFrame(raf);
     window.removeEventListener('keydown', onKey);
-    disposeCurrent();
-    video.remove();
+    disposeSlot(slots[0]);
+    disposeSlot(slots[1]);
+    videos[0].remove();
+    videos[1].remove();
     modal.remove();
   }
 
-  loadIndex(0);
+  activateIndex(0);
   raf = requestAnimationFrame(tick);
 }

@@ -8,6 +8,7 @@ import { buildAeScript, postScriptName } from '../ae.js';
 import { h, fill, toast, errorToast, progressDialog, fmtTime, fmtBytes, downloadBlob, objectUrl, toggleSwitch } from '../ui.js';
 import { icon } from '../icons.js';
 import { rangeKeys, diffDays, addDays, todayKey, fromKey, toKey, monthName } from '../dates.js';
+import { openWatchModal } from './watch.js';
 
 function slugify(title) {
   return (title || 'video-diary').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'video-diary';
@@ -80,8 +81,11 @@ export async function exportView() {
   const rangeSummaryBadge = h('span', { class: 'pill-badge sage' }, '');
   const durationBadge = h('span', { class: 'muted small' }, '');
   const syncWarning = h('p', { class: 'warn-note small', hidden: true });
-  const renderBtnLabel = h('span', {}, 'Render MP4');
-  const watchBtnLabel = h('span', {}, 'Watch in the app');
+  const renderBtnLabel = h('span', {}, 'Render & save MP4');
+  const watchBtnLabel = h('span', {}, 'Quick 540p preview');
+  let renderCtaBtn = null;
+  let previewCtaBtn = null;
+  let instantCtaBtn = null;
   const result = h('div', { class: 'export-result' });
   const player = h('div', { class: 'export-player' });
   const aeBody = h('div');
@@ -117,7 +121,10 @@ export async function exportView() {
     rangeSummaryBadge.textContent = `${filled} of ${keys.length} days`;
     durationBadge.textContent = `${fmtTime(secs)} total`;
     renderBtnLabel.textContent = secs > 0 ? `Render & save ${fmtTime(secs)} MP4` : 'Render & save MP4';
-    watchBtnLabel.textContent = secs > 0 ? `Watch ${fmtTime(secs)} in the app` : 'Watch in the app';
+    watchBtnLabel.textContent = secs > 0 ? `Quick 540p preview (${fmtTime(secs)})` : 'Quick 540p preview';
+    if (renderCtaBtn) renderCtaBtn.disabled = secs === 0;
+    if (previewCtaBtn) previewCtaBtn.disabled = secs === 0;
+    if (instantCtaBtn) instantCtaBtn.disabled = filled === 0;
 
     if (notBacked > 0 && G.isConfigured() && !G.isSignedIn()) {
       syncWarning.hidden = false;
@@ -142,6 +149,8 @@ export async function exportView() {
     if (!preview) return player.replaceChildren();
     const [a, b] = range();
     const same = preview.from === a && preview.to === b;
+    const previewName = `${slugify(s.title)}_${preview.from}_to_${preview.to}_540p.mp4`;
+    const previewFile = preview.blob ? new File([preview.blob], previewName, { type: 'video/mp4' }) : null;
     const video = h('video', { class: 'result-video', controls: true, playsInline: true, src: preview.url });
     // Box exactly the film's shape, so there are no bars down the sides.
     video.style.aspectRatio = `${s.width} / ${s.height}`;
@@ -149,13 +158,26 @@ export async function exportView() {
     fill(player,
       h('div', { class: 'card stack-sm player-card' },
         h('div', { class: 'row between' },
-          h('strong', { class: 'small' }, `Preview · ${dayShort(preview.from)} – ${dayShort(preview.to)}`),
+          h('strong', { class: 'small' }, `540p Preview · ${dayShort(preview.from)} – ${dayShort(preview.to)}`),
           h('button', { class: 'link-btn muted', onclick: () => { clearPreview(); } }, icon('close', 13), h('span', {}, 'Close')),
         ),
         video,
         h('p', { class: 'muted small' },
-          !same && 'This is the range you watched last, not the one picked above. ',
-          'Half-size preview, not saved anywhere. It clears itself when the diary changes or the app is closed.'),
+          `540×960 MP4 · ${fmtBytes(preview.size)}`,
+          !same ? ' · Rendered from previous date range' : '',
+        ),
+        preview.blob && h('div', { class: 'row wrap' },
+          h('button', {
+            class: 'btn small sand',
+            onclick: () => downloadBlob(preview.blob, previewName),
+          }, icon('download', 14), h('span', {}, 'Save 540p MP4')),
+          previewFile && navigator.canShare?.({ files: [previewFile] }) && h('button', {
+            class: 'btn small sand',
+            onclick: () => navigator.share({ files: [previewFile] }).catch(() => {}),
+          }, icon('share', 14), h('span', {}, 'Share…')),
+        ),
+        h('p', { class: 'muted small' },
+          'Kept in memory until your diary changes or the app closes — save above if you\'d like to keep this lighter copy.'),
       ),
     );
     if (autoplay) player.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -177,7 +199,7 @@ export async function exportView() {
         },
       });
       prog.close();
-      preview = { url: URL.createObjectURL(blob), from: a, to: b, size: blob.size };
+      preview = { blob, url: URL.createObjectURL(blob), from: a, to: b, size: blob.size };
       showPlayer({ autoplay: true });
     } catch (err) {
       prog.close();
@@ -270,6 +292,16 @@ export async function exportView() {
     );
   }
 
+  renderCtaBtn = h('button', { class: 'btn primary full lg', onclick: renderNow }, icon('download', 16), renderBtnLabel);
+  previewCtaBtn = h('button', { class: 'btn sand full', onclick: watchNow }, icon('film', 15), watchBtnLabel);
+  instantCtaBtn = h('button', {
+    class: 'link-btn',
+    onclick: () => {
+      const [a, b] = range();
+      openWatchModal({ keys: rangeKeys(a, diffDays(a, b) + 1), title: s.title || 'Video Diary' });
+    },
+  }, icon('play', 13), h('span', {}, 'Open instant player (no render)'));
+
   renderPresets();
   refresh();
   renderAe();
@@ -296,11 +328,12 @@ export async function exportView() {
       ),
     ),
     syncWarning,
-    h('button', { class: 'btn primary full lg', onclick: watchNow }, icon('play', 15), watchBtnLabel),
-    player,
-    h('button', { class: 'btn sand full', onclick: renderNow }, icon('download', 15), renderBtnLabel),
-    h('p', { class: 'muted small center' }, 'Tip: try "Last 7 days" first to check pacing & date styling. Desktop Chrome streams long exports straight to disk.'),
+    renderCtaBtn,
     result,
+    previewCtaBtn,
+    h('div', { class: 'row center' }, instantCtaBtn),
+    player,
+    h('p', { class: 'muted small center' }, 'Tip: try "Last 7 days" first to check pacing & date styling. Desktop Chrome streams long exports straight to disk.'),
     h('section', { class: 'card accordion-card' },
       h('button', {
         class: 'accordion-head',
