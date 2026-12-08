@@ -20,7 +20,7 @@ export const isVideo = (file) =>
 
 // Phone file names often contain the date, e.g. PXL_20250131_143012.mp4
 function dateFromName(name = '') {
-  const m = name.match(/(20\d\d)[-_]?([01]\d)[-_]?([0-3]\d)[-_ ]?(?:([0-2]\d)[-_.]?([0-5]\d)[-_.]?([0-5]\d))?/);
+  const m = name.match(/(20\d\d)[-_.]?([01]\d)[-_.]?([0-3]\d)[-_ ]?(?:([0-2]\d)[-_.]?([0-5]\d)[-_.]?([0-5]\d))?/);
   if (!m) return null;
   const [, y, mo, d, h = '12', mi = '00', s = '00'] = m;
   const date = new Date(+y, +mo - 1, +d, +h, +mi, +s);
@@ -28,13 +28,15 @@ function dateFromName(name = '') {
 }
 
 // For files you've named yourself ("20250131.mp4", "20250131_02.jpg"): the date
-// from the name, with the number after it kept as minutes past noon so several
-// files from one day stay in order.
+// from the name, with the number after it kept as seconds past noon so any
+// number of files from one day stay in order.
 export function dateFromOwnName(name = '') {
   const date = dateFromName(name);
   if (!date) return null;
   const seq = name.match(/20\d\d[-_.]?[01]\d[-_.]?[0-3]\d[-_ .(]+(\d{1,3})\)?(?:\.[^.]+)?$/);
-  if (seq && date.getHours() === 12 && date.getMinutes() === 0) date.setMinutes(Math.min(59, Number(seq[1])));
+  if (seq && date.getHours() === 12 && date.getMinutes() === 0 && date.getSeconds() === 0) {
+    date.setSeconds(Number(seq[1]));
+  }
   return date;
 }
 
@@ -104,7 +106,11 @@ async function sniffImageType(file) {
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
   if (b[0] === 0x89 && ascii(1, 4) === 'PNG') return 'image/png';
   if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
-  if (ascii(4, 8) === 'ftyp') return /^avi[fs]$/.test(ascii(8, 12)) ? 'image/avif' : 'image/heic';
+  if (ascii(4, 8) === 'ftyp') {
+    const brand = ascii(8, 12);
+    if (/^avi[fs]$/i.test(brand)) return 'image/avif';
+    if (/^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1)$/i.test(brand)) return 'image/heic';
+  }
   return null;
 }
 

@@ -73,10 +73,11 @@ function getWorker() {
 }
 
 function runInWorker(id, blob, duration, onProgress) {
+  const smart = !navigator.connection?.saveData;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject, onProgress });
     getWorker().postMessage({
-      id, blob, duration,
+      id, blob, duration, smart,
       count: momentCount(duration),
       base: new URL('./mediapipe/', document.baseURI).href,
     });
@@ -89,6 +90,7 @@ const running = new Map(); // id -> { promise, progress, stage, started, listene
 function scan(id, blob, duration, save) {
   let job = running.get(id);
   if (!job) {
+    const startedOnline = navigator.onLine && !navigator.connection?.saveData;
     job = { progress: 0, stage: null, listeners: new Set(), started: performance.now() };
     const report = (p, stage) => {
       // The first scan downloads the models; don't count that in the time estimate.
@@ -99,7 +101,7 @@ function scan(id, blob, duration, save) {
     };
     job.promise = runInWorker(id, blob, duration, report)
       .then(async ({ strip, ...rest }) => {
-        const m = { v: VERSION, ...rest };
+        const m = { v: VERSION, triedOnline: startedOnline, ...rest };
         if (save) {
           if (strip?.blobs?.length) await db.put('kv', stripKey(id), { v: VERSION, ...strip }).catch(() => {});
           await db.put('kv', key(id), m).catch(() => {});
@@ -165,15 +167,16 @@ async function pump() {
 }
 
 // On start-up, scan inbox videos that haven't been scanned yet (or were only
-// scanned without the smile/laugh models, e.g. while offline).
+// scanned without the smile/laugh models because the device was offline).
 export async function queueUnscanned() {
   const items = await db.values('inbox').catch(() => []);
+  const canUpgradeSmart = navigator.onLine && !navigator.connection?.saveData;
   const todo = [];
   for (const it of items) {
     if (it.kind !== 'video') continue;
     const m = await getMoments(it.id);
     if (!m) todo.push(it);
-    else if (!m.smart && navigator.onLine) { await forgetMoments(it.id); todo.push(it); }
+    else if (!m.smart && !m.triedOnline && canUpgradeSmart) { await forgetMoments(it.id); todo.push(it); }
   }
   todo.sort((a, b) => b.addedAt - a.addedAt);
   queueMoments(todo);

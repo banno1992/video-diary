@@ -234,3 +234,26 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - `handleShare` (main.js) only jumps to the day/inbox if the user hasn't moved on; otherwise it shows a toast.
 - Share flow (main.js `waitForShare` / `receiveShared`): both use pills now ("Receiving 3.2/40 MB", "Adding 2/5").
 - **Limitation:** Android pauses web apps that are minimised or have the screen locked. Work resumes when the app is reopened, unless Android has closed it in the meantime. In that case, re-add the files: duplicates are skipped. A web app can't run a foreground service, so a true background upload isn't possible.
+
+## 27. Bug-fix & reliability pass (Antigravity, 8 Dec 2026)
+
+- **Auto-sync infinite 8 s loop & Export preview wipe (`src/project.js`, `src/sync.js`, `src/main.js`, `src/views/export.js`):**
+  - `P.save()` now passes `{ dirty, fromSync, contentChanged }` to `P.onChange` listeners. `P.setMediaDriveId()` saves with `{ dirty: false, fromSync: true, contentChanged: false }`.
+  - `doSync()` only calls `P.replace()` when the merged remote state actually differs from local, marking `fromSync: true` and computing `contentChanged` (`settings` / `overlay` / `days`). It also checks `M.getAssetBlob(m.id)` when deciding whether any unuploaded media remains on *this* device (`leftLocal`), so remote-only pending entries don't keep `dirty` stuck `true`.
+  - `main.js`: `P.onChange` no longer arms the 8 s `syncTimer` for `info.fromSync` saves; `runSync(false)` exits early when `!(await S.isDirty())`, and re-schedules one follow-up timer only if new local edits arrived while a sync was running.
+  - `views/export.js`: `P.onChange` ignores `info.fromSync && !info.contentChanged`, so recording `driveId`s in the background no longer destroys an active in-app preview video.
+- **Live Calendar updates during background saves & Auto-fill (`src/views/calendar.js`):**
+  - `vd-jobs` (`queued` / `done` / `failed`) and `vd-inbox-changed` now live-update the hero progress text & bar, the `Watch` button enabled state, per-month counts/play buttons/completion dots, the Today/Waiting banner & FAB, and full cell state (new pending thumbnail overriding any old thumbnail while saving, plus photo-day badge and cleared `.missed`/`.dot` markers on completion).
+  - `nextDayToFill` is now imported statically, removing the Vite `[INEFFECTIVE_DYNAMIC_IMPORT]` build warning.
+- **Background save queue wake lock & duplicate-key race (`src/jobs.js`):**
+  - Holds `keepAwake()` while the background save queue is active so Android doesn't lock the screen and pause long Auto-fill runs.
+  - Replaces any not-yet-started queued job for the same `dayKey`, and avoids deleting `pending` / firing `'done'` prematurely if a newer job for the same day is still queued behind the running one.
+- **Orphaned blob guard in Auto-fill (`src/autofill.js`):**
+  - Both clip and photo jobs now check `if (P.getDay(key)) return;` *before* calling `M.putAssetBlob()` and `P.addMedia()`, so manually filling a day while Auto-fill is running never leaks orphaned media blobs in IndexedDB `assets`.
+- **Date, timestamp, audio, thumbnail & storage fixes:**
+  - `views/day.js`: fixed `fmtT(59.96)` producing `"0:60.0"` (rounds to tenths before `floor`/`%`); calls `loopClock()` synchronously inside `startPlay()` to unlock Web Audio inside the user gesture on mobile (and clears `loopTimer` in `dropLoop()`); falls back to `loop.frameAt(0)` or `scrubber.frameAt(st.start)` when capturing the calendar thumbnail if `<video>` is still mid-seek on a quick Save.
+  - `views/settings.js` & `styles.css`: clamped day-of-month in `addMonths()` (`31 Jan + 1 month → 28 Feb` instead of `3 Mar`), and included browser-reported cache usage (`App & AI cache` for filmstrip stills + MediaPipe models) in the Device Storage bar.
+  - `moments.js`: records `triedOnline` on saved moment records (and respects `navigator.connection.saveData`) so devices where MediaPipe fails while online don't endlessly delete and re-scan every inbox video on startup.
+  - `media.js`: `dateFromName()` accepts `.` separators (`2025.01.31`), `dateFromOwnName()` stores sequence numbers in seconds instead of clamping at 59 minutes, and `sniffImageType()` checks explicit HEIF `ftyp` brands so extensionless MP4/MOV files from the Android Files picker aren't misidentified as HEIC.
+  - `public/sw.js`: closes `IDBDatabase` handles after `storeShared` and `setShareStatus` transactions; bumped `CACHE` to `video-diary-v5`.
+  - `vite.config.js`: serves `/mediapipe/{vision,audio}/*_module_internal.{js,wasm}` directly from `node_modules` during `vite dev` so smile/laugh detection works in development too.

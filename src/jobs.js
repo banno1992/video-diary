@@ -1,11 +1,12 @@
 // Background saving: heavy work (cutting a clip, preparing photos) runs one
-// job at a time while you carry on, with a thin progress strip at the bottom.
-import { h, toast, errorToast, stripStack } from './ui.js';
+// job at a time while you carry on, with a floating progress pill.
+import { h, toast, errorToast, stripStack, keepAwake } from './ui.js';
 
 const queue = [];
 const pending = new Map(); // dayKey -> { label, thumb }
 let running = null;
 let progress = 0;
+let wakeRelease = null;
 
 const label = h('span', { class: 'job-label' });
 const pct = h('span', { class: 'job-pct' });
@@ -39,7 +40,10 @@ export function pendingDays() {
  */
 export function enqueue({ key, label: text, thumb, run }) {
   pending.set(key, { label: text, thumb });
-  queue.push({ key, label: text, run });
+  // Replace any not-yet-started job for the same day so we don't encode twice.
+  const waitingIdx = queue.findIndex((q) => q.key === key);
+  if (waitingIdx >= 0) queue[waitingIdx] = { key, label: text, run };
+  else queue.push({ key, label: text, run });
   window.dispatchEvent(new CustomEvent('vd-jobs', { detail: { key, state: 'queued' } }));
   if (!running) next();
   else render();
@@ -49,17 +53,26 @@ async function next() {
   running = queue.shift() || null;
   progress = 0;
   render();
-  if (!running) return;
+  if (!running) {
+    wakeRelease?.();
+    wakeRelease = null;
+    return;
+  }
+  if (!wakeRelease) wakeRelease = await keepAwake();
   const job = running;
+  let state = 'done';
   try {
     await job.run((p) => { progress = p; render(); });
     toast(`Saved ${job.label} ✓`);
-    window.dispatchEvent(new CustomEvent('vd-jobs', { detail: { key: job.key, state: 'done' } }));
   } catch (err) {
+    state = 'failed';
     errorToast(new Error(`Couldn't save ${job.label}: ${err.message || err}`));
-    window.dispatchEvent(new CustomEvent('vd-jobs', { detail: { key: job.key, state: 'failed' } }));
   } finally {
-    pending.delete(job.key);
+    const stillQueued = queue.some((q) => q.key === job.key);
+    if (!stillQueued) {
+      pending.delete(job.key);
+      window.dispatchEvent(new CustomEvent('vd-jobs', { detail: { key: job.key, state } }));
+    }
     next();
   }
 }

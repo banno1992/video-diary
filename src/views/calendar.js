@@ -1,10 +1,11 @@
 import * as P from '../project.js';
 import * as M from '../media.js';
 import { appState } from '../state.js';
-import { h, errorToast } from '../ui.js';
+import { h, fill, errorToast } from '../ui.js';
 import { icon } from '../icons.js';
 import { rangeKeys, fromKey, monthName, weekdayName, todayKey, addDays } from '../dates.js';
 import { usedSourceIds } from './inbox.js';
+import { nextDayToFill } from './day.js';
 import { openWatchModal } from './watch.js';
 import * as J from '../jobs.js';
 
@@ -86,19 +87,23 @@ export async function calendarView() {
 
   const { startDate, length } = project.settings;
   const keys = rangeKeys(startDate, length);
-  const inbox = await M.inboxItems();
-  const used = usedSourceIds();
-  const waitingItems = inbox.filter((i) => !used.has(i.id));
-  const inboxByDay = new Map();
-  for (const it of waitingItems) inboxByDay.set(it.dayKey, (inboxByDay.get(it.dayKey) || 0) + 1);
-
-  const filled = keys.filter((k) => P.getDay(k)).length;
-  const pct = Math.round((filled / length) * 100);
+  const keySet = new Set(keys);
+  let inbox = await M.inboxItems();
   const today = todayKey();
-  const todayInRange = keys.includes(today);
-  const todayFilled = !!P.getDay(today);
-  const todayWaiting = inboxByDay.get(today) || 0;
-  const missingPast = keys.filter((k) => k < today && !P.getDay(k)).length;
+  const todayInRange = keySet.has(today);
+
+  function computeWaiting() {
+    const used = usedSourceIds();
+    const waitingItems = inbox.filter((i) => !used.has(i.id));
+    const inboxByDay = new Map();
+    for (const it of waitingItems) inboxByDay.set(it.dayKey, (inboxByDay.get(it.dayKey) || 0) + 1);
+    const waitingDaysCount = new Set(
+      waitingItems.map((i) => i.dayKey).filter((k) => keySet.has(k) && !P.getDay(k) && !J.isPending(k)),
+    ).size;
+    return { waitingItems, inboxByDay, waitingDaysCount };
+  }
+
+  let { waitingItems, inboxByDay, waitingDaysCount } = computeWaiting();
 
   // Group into months
   const months = [];
@@ -112,142 +117,170 @@ export async function calendarView() {
   }
 
   // Pick initial focus month (last edited day -> today -> first month)
-  const focusKey = (appState.lastEditedDay && keys.includes(appState.lastEditedDay))
+  const focusKey = (appState.lastEditedDay && keySet.has(appState.lastEditedDay))
     ? appState.lastEditedDay
     : (todayInRange ? today : keys[0]);
   const focusDate = fromKey(focusKey);
   const focusMonthId = `${focusDate.getFullYear()}-${focusDate.getMonth()}`;
   const focusMonth = months.find((m) => m.id === focusMonthId) || months[0];
+  let activeMonthId = focusMonth.id;
 
   // ---------- Sage Hero Band ----------
+  const heroSubEl = h('p', { class: 'hero-sub' });
   const heroTitle = h('h2', { class: 'hero-title' }, `${monthName(focusMonth.m)} ${focusMonth.y}`);
+  const heroProgFill = h('div');
   const watchBtn = h('button', {
     class: 'hero-btn',
-    disabled: filled === 0,
-    title: filled ? 'Watch your diary so far' : 'Fill a day first to watch',
     onclick: () => openWatchModal({ keys, title: project.settings.title || 'Video Diary' }),
   }, icon('play', 14), h('span', {}, 'Watch'));
 
   const monthPills = new Map();
   const pillStrip = h('div', { class: 'month-pills' }, months.map((mo) => {
-    const moFilled = mo.keys.filter((k) => P.getDay(k)).length;
-    const isCurrent = mo.id === focusMonth.id;
+    const isCurrent = mo.id === activeMonthId;
     const btn = h('button', {
       class: `month-pill${isCurrent ? ' active' : ''}`,
       onclick: () => {
-        for (const [id, b] of monthPills) b.classList.toggle('active', id === mo.id);
+        activeMonthId = mo.id;
         heroTitle.textContent = `${monthName(mo.m)} ${mo.y}`;
+        syncMonthChrome();
         monthDomMap.get(mo.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
-    },
-    h('span', {}, monthName(mo.m, true)),
-    moFilled > 0 && !isCurrent ? h('span', { class: 'pill-dot' }) : null);
+    }, h('span', {}, monthName(mo.m, true)));
     monthPills.set(mo.id, btn);
     return btn;
   }));
 
   appState.setHero(
     h('div', { class: 'hero-row' },
-      h('div', {},
-        h('p', { class: 'hero-sub' }, `${filled} of ${length} days · ${pct}% complete`),
-        heroTitle,
-      ),
+      h('div', {}, heroSubEl, heroTitle),
       watchBtn,
     ),
-    h('div', { class: 'hero-progress' }, h('div', { style: { width: `${(filled / length) * 100}%` } })),
+    h('div', { class: 'hero-progress' }, heroProgFill),
     pillStrip,
   );
 
-  // ---------- Today / Action Banner inside the Cream Sheet ----------
-  const waitingDaysCount = new Set(waitingItems.map((i) => i.dayKey).filter((k) => keys.includes(k) && !P.getDay(k))).size;
-  let bannerCard = null;
-  if (todayInRange && !todayFilled) {
-    const td = fromKey(today);
-    const label = `${weekdayName(td.getDay(), true)} ${td.getDate()} ${monthName(td.getMonth(), true)}`;
-    bannerCard = h('div', { class: 'card today-banner' },
-      h('div', { class: 'today-banner-left' },
-        h('span', { class: 'status-dot apricot' }),
-        h('div', { class: 'today-banner-text' },
-          h('strong', {}, `Today · ${label}`),
-          h('span', { class: 'muted small' }, todayWaiting
-            ? `${todayWaiting} clip${todayWaiting === 1 ? '' : 's'} waiting in your inbox`
-            : missingPast ? `${missingPast} past day${missingPast === 1 ? '' : 's'} still empty` : 'Ready for today\'s second'),
+  // ---------- Today / Action Banner & FAB ----------
+  const bannerHost = h('div');
+  const fabText = h('span', {});
+  const fab = h('button', {
+    class: 'sheet-fab',
+    onclick: async () => {
+      const todayReady = todayInRange && !P.getDay(today) && !J.isPending(today);
+      if (todayReady) {
+        location.hash = `#/day/${today}`;
+        return;
+      }
+      const k = await nextDayToFill('0000-00-00');
+      if (k) { location.hash = `#/day/${k}`; return; }
+      location.hash = '#/inbox';
+    },
+  }, icon('plus', 18), fabText);
+
+  function renderBannerAndFab() {
+    const todayFilled = !!P.getDay(today) || J.isPending(today);
+    const todayWaiting = inboxByDay.get(today) || 0;
+    const missingPast = keys.filter((k) => k < today && !P.getDay(k) && !J.isPending(k)).length;
+
+    let bannerCard = null;
+    if (todayInRange && !todayFilled) {
+      const td = fromKey(today);
+      const label = `${weekdayName(td.getDay(), true)} ${td.getDate()} ${monthName(td.getMonth(), true)}`;
+      bannerCard = h('div', { class: 'card today-banner' },
+        h('div', { class: 'today-banner-left' },
+          h('span', { class: 'status-dot apricot' }),
+          h('div', { class: 'today-banner-text' },
+            h('strong', {}, `Today · ${label}`),
+            h('span', { class: 'muted small' }, todayWaiting
+              ? `${todayWaiting} clip${todayWaiting === 1 ? '' : 's'} waiting in your inbox`
+              : missingPast ? `${missingPast} past day${missingPast === 1 ? '' : 's'} still empty` : "Ready for today's second"),
+          ),
         ),
-      ),
-      h('a', { class: 'pill-cta apricot', href: `#/day/${today}` }, 'Pick second'),
-    );
-  } else if (waitingDaysCount > 0) {
-    bannerCard = h('div', { class: 'card today-banner' },
-      h('div', { class: 'today-banner-left' },
-        h('span', { class: 'status-dot sage' }),
-        h('div', { class: 'today-banner-text' },
-          h('strong', {}, `${waitingDaysCount} day${waitingDaysCount === 1 ? '' : 's'} ready from inbox`),
-          h('span', { class: 'muted small' }, `${waitingItems.length} waiting item${waitingItems.length === 1 ? '' : 's'} sorted by date`),
+        h('a', { class: 'pill-cta apricot', href: `#/day/${today}` }, 'Pick second'),
+      );
+    } else if (waitingDaysCount > 0) {
+      bannerCard = h('div', { class: 'card today-banner' },
+        h('div', { class: 'today-banner-left' },
+          h('span', { class: 'status-dot sage' }),
+          h('div', { class: 'today-banner-text' },
+            h('strong', {}, `${waitingDaysCount} day${waitingDaysCount === 1 ? '' : 's'} ready from inbox`),
+            h('span', { class: 'muted small' }, `${waitingItems.length} waiting item${waitingItems.length === 1 ? '' : 's'} sorted by date`),
+          ),
         ),
-      ),
-      h('button', {
-        class: 'pill-cta sage',
-        onclick: async () => {
-          const { nextDayToFill } = await import('./day.js');
-          const k = await nextDayToFill('0000-00-00');
-          if (k) location.hash = `#/day/${k}`;
-        },
-      }, 'Fill next ›'),
-    );
-  } else if (missingPast > 0) {
-    bannerCard = h('div', { class: 'card today-banner' },
-      h('div', { class: 'today-banner-left' },
-        h('span', { class: 'status-dot sage' }),
-        h('div', { class: 'today-banner-text' },
-          h('strong', {}, todayFilled ? 'Today is filled ✓' : 'Diary in progress'),
-          h('span', { class: 'muted small' }, `${missingPast} past day${missingPast === 1 ? '' : 's'} still empty`),
+        h('button', {
+          class: 'pill-cta sage',
+          onclick: async () => {
+            const k = await nextDayToFill('0000-00-00');
+            if (k) location.hash = `#/day/${k}`;
+          },
+        }, 'Fill next ›'),
+      );
+    } else if (missingPast > 0) {
+      bannerCard = h('div', { class: 'card today-banner' },
+        h('div', { class: 'today-banner-left' },
+          h('span', { class: 'status-dot sage' }),
+          h('div', { class: 'today-banner-text' },
+            h('strong', {}, todayFilled ? 'Today is filled ✓' : 'Diary in progress'),
+            h('span', { class: 'muted small' }, `${missingPast} past day${missingPast === 1 ? '' : 's'} still empty`),
+          ),
         ),
-      ),
-      h('a', { class: 'pill-cta sage', href: '#/inbox' }, 'Add media'),
-    );
+        h('a', { class: 'pill-cta sage', href: '#/inbox' }, 'Add media'),
+      );
+    }
+    fill(bannerHost, bannerCard);
+
+    fabText.textContent = waitingDaysCount > 0
+      ? `Fill (${waitingDaysCount})`
+      : (todayInRange && !todayFilled ? 'Today' : 'Add clip');
+    fab.title = waitingDaysCount > 0
+      ? 'Fill next day from inbox'
+      : (todayInRange && !todayFilled ? "Pick today's second" : 'Add media to inbox');
   }
 
   // ---------- Months Grid ----------
   let scrollTargetEl = null;
   const monthDomMap = new Map();
+  const monthChrome = new Map(); // mo.id -> { mo, countEl, playBtn }
 
-  const monthEls = months.map((mo) => {
-    const first = fromKey(mo.keys[0]);
-    const lead = (first.getDay() + 6) % 7; // Monday first
-    const moFilled = mo.keys.filter((k) => P.getDay(k)).length;
-    const cells = [];
-    for (let i = 0; i < lead; i++) cells.push(h('div', { class: 'cell blank' }));
-    for (const k of mo.keys) {
-      const pend = J.pendingDays().get(k);
-      const day = P.getDay(k) || (pend ? { thumb: pend.thumb } : null);
-      const n = inboxByDay.get(k) || 0;
-      const isPastEmpty = !day && k < today;
-      const cell = h('a', {
-        href: `#/day/${k}`,
-        'data-key': k,
-        class: `cell${day ? ' filled' : ''}${pend ? ' saving' : ''}${isPastEmpty ? ' missed' : ''}${k === today ? ' today' : ''}${k > today ? ' future' : ''}`,
-        title: k,
-      },
+  function renderCellContent(cell, k) {
+    const pend = J.pendingDays().get(k);
+    const saved = P.getDay(k);
+    const day = pend ? { ...saved, thumb: pend.thumb || saved?.thumb } : saved;
+    const n = inboxByDay.get(k) || 0;
+    const isPastEmpty = !day && k < today;
+    cell.className = `cell${day ? ' filled' : ''}${pend ? ' saving' : ''}${isPastEmpty ? ' missed' : ''}${k === today ? ' today' : ''}${k > today ? ' future' : ''}`;
+    fill(cell,
       day?.thumb ? h('img', { src: day.thumb, alt: '', class: 'cell-img', loading: 'lazy' }) : null,
       day ? h('div', { class: 'cell-scrim', 'aria-hidden': 'true' }) : null,
       pend ? h('span', { class: 'cell-saving', 'aria-label': 'Saving' }) : null,
       h('span', { class: 'num' }, fromKey(k).getDate()),
       !day && n ? h('span', { class: 'dot', title: `${n} waiting in inbox` }, n) : null,
-      day?.kind === 'photos' ? h('span', { class: 'kind', title: 'Photo day' }, icon('photos', 12)) : null);
+      !pend && saved?.kind === 'photos' ? h('span', { class: 'kind', title: 'Photo day' }, icon('photos', 12)) : null,
+    );
+  }
+
+  const monthEls = months.map((mo) => {
+    const first = fromKey(mo.keys[0]);
+    const lead = (first.getDay() + 6) % 7; // Monday first
+    const cells = [];
+    for (let i = 0; i < lead; i++) cells.push(h('div', { class: 'cell blank' }));
+    for (const k of mo.keys) {
+      const cell = h('a', { href: `#/day/${k}`, 'data-key': k, title: k });
+      renderCellContent(cell, k);
       if (k === focusKey) scrollTargetEl = cell;
       cells.push(cell);
     }
+    const playBtn = h('button', {
+      class: 'month-play',
+      title: `Watch ${monthName(mo.m)}`,
+      onclick: () => openWatchModal({ keys: mo.keys, title: `${monthName(mo.m)} ${mo.y}` }),
+    }, icon('play', 11));
+    const countEl = h('span', { class: 'month-count' });
+    monthChrome.set(mo.id, { mo, countEl, playBtn });
+
     const sec = h('section', { class: 'month' },
       h('div', { class: 'month-head' },
         h('h3', {}, `${monthName(mo.m)} ${mo.y}`),
-        h('div', { class: 'month-head-right' },
-          moFilled > 0 && h('button', {
-            class: 'month-play',
-            title: `Watch ${monthName(mo.m)}`,
-            onclick: () => openWatchModal({ keys: mo.keys, title: `${monthName(mo.m)} ${mo.y}` }),
-          }, icon('play', 11)),
-          h('span', { class: 'month-count' }, `${moFilled}/${mo.keys.length}`),
-        ),
+        h('div', { class: 'month-head-right' }, playBtn, countEl),
       ),
       h('div', { class: 'weekdays' }, ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d) => h('span', {}, d))),
       h('div', { class: 'grid' }, cells),
@@ -256,29 +289,39 @@ export async function calendarView() {
     return sec;
   });
 
-  // ---------- Floating Olive "+" FAB (matching Reference Screen 2) ----------
-  const fabLabel = waitingDaysCount > 0
-    ? `Fill (${waitingDaysCount})`
-    : (todayInRange && !todayFilled ? 'Today' : 'Add clip');
-  const fab = h('button', {
-    class: 'sheet-fab',
-    title: waitingDaysCount > 0 ? 'Fill next day from inbox' : (todayInRange && !todayFilled ? "Pick today's second" : 'Add media to inbox'),
-    onclick: async () => {
-      if (todayInRange && !todayFilled) {
-        location.hash = `#/day/${today}`;
-        return;
+  function syncMonthChrome() {
+    for (const [id, { mo, countEl, playBtn }] of monthChrome) {
+      const moFilled = mo.keys.filter((k) => P.getDay(k)).length;
+      countEl.textContent = `${moFilled}/${mo.keys.length}`;
+      playBtn.hidden = moFilled === 0;
+      const pill = monthPills.get(id);
+      if (pill) {
+        const isCurrent = id === activeMonthId;
+        pill.classList.toggle('active', isCurrent);
+        fill(pill,
+          h('span', {}, monthName(mo.m, true)),
+          moFilled > 0 && !isCurrent ? h('span', { class: 'pill-dot' }) : null,
+        );
       }
-      if (waitingDaysCount > 0) {
-        const { nextDayToFill } = await import('./day.js');
-        const k = await nextDayToFill('0000-00-00');
-        if (k) { location.hash = `#/day/${k}`; return; }
-      }
-      location.hash = '#/inbox';
-    },
-  }, icon('plus', 18), h('span', {}, fabLabel));
+    }
+  }
+
+  function refreshSummary() {
+    ({ waitingItems, inboxByDay, waitingDaysCount } = computeWaiting());
+    const filled = keys.filter((k) => P.getDay(k)).length;
+    const pct = Math.round((filled / length) * 100);
+    heroSubEl.textContent = `${filled} of ${length} days · ${pct}% complete`;
+    heroProgFill.style.width = `${(filled / length) * 100}%`;
+    watchBtn.disabled = filled === 0;
+    watchBtn.title = filled ? 'Watch your diary so far' : 'Fill a day first to watch';
+    syncMonthChrome();
+    renderBannerAndFab();
+  }
+
+  refreshSummary();
 
   const el = h('div', { class: 'calendar' },
-    bannerCard,
+    bannerHost,
     h('div', { class: 'months-grid' }, monthEls),
     h('p', { class: 'muted small center cal-end' }, `Diary runs ${startDate} to ${addDays(startDate, length - 1)}`),
   );
@@ -286,23 +329,31 @@ export async function calendarView() {
   if (scrollTargetEl && focusMonth.id !== months[0]?.id) {
     setTimeout(() => scrollTargetEl.scrollIntoView({ block: 'center', behavior: 'auto' }), 40);
   }
-  // When a background save finishes, update that day's square in place.
+
+  // Keep cells, hero progress, month counts, and Watch button live during background saves & imports.
   const onJob = (e) => {
-    const { key: k, state } = e.detail;
-    if (state === 'queued') return;
+    const { key: k } = e.detail;
+    refreshSummary();
     const cell = el.querySelector(`.cell[data-key="${k}"]`);
-    if (!cell) return;
-    cell.classList.remove('saving');
-    cell.querySelector('.cell-saving')?.remove();
-    const day = P.getDay(k);
-    const img = cell.querySelector('.cell-img');
-    if (day?.thumb && img) img.src = day.thumb;
-    if (!day) {
-      cell.classList.remove('filled');
-      img?.remove();
-      cell.querySelector('.cell-scrim')?.remove();
+    if (cell) renderCellContent(cell, k);
+  };
+  const onInboxChanged = async () => {
+    inbox = await M.inboxItems();
+    if (!el.isConnected) return;
+    refreshSummary();
+    for (const k of keys) {
+      const cell = el.querySelector(`.cell[data-key="${k}"]`);
+      if (cell && !P.getDay(k)) renderCellContent(cell, k);
     }
   };
   window.addEventListener('vd-jobs', onJob);
-  return { el, fab, cleanup: () => window.removeEventListener('vd-jobs', onJob) };
+  window.addEventListener('vd-inbox-changed', onInboxChanged);
+  return {
+    el,
+    fab,
+    cleanup: () => {
+      window.removeEventListener('vd-jobs', onJob);
+      window.removeEventListener('vd-inbox-changed', onInboxChanged);
+    },
+  };
 }

@@ -1144,6 +1144,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .sb-clips { background: var(--sage); }
 .sb-photos { background: var(--apricot); }
 .sb-inbox { background: #c7beae; }
+.sb-cache { background: #a89ecc; }
 .storage-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; }
 .storage-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .dot-lg { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }

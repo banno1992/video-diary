@@ -1,6 +1,6 @@
 // Service worker: makes the app work offline and receives files shared
 // from other apps (e.g. Google Photos > Share > Video Diary).
-const CACHE = 'video-diary-v4';
+const CACHE = 'video-diary-v5';
 // Smile/laugh models and their WebAssembly (~45 MB): kept across app updates.
 const MODEL_CACHE = 'video-diary-models-v1';
 const DB_NAME = 'video-diary'; // keep in sync with src/db.js
@@ -28,22 +28,32 @@ function openDb() {
 
 async function storeShared(files) {
   const db = await openDb();
-  await new Promise((resolve, reject) => {
-    const t = db.transaction('shared', 'readwrite');
-    t.objectStore('shared').put({ files, at: Date.now() }, `${Date.now()}-${Math.random()}`);
-    t.oncomplete = resolve;
-    t.onerror = () => reject(t.error);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      const t = db.transaction('shared', 'readwrite');
+      t.objectStore('shared').put({ files, at: Date.now() }, `${Date.now()}-${Math.random()}`);
+      t.oncomplete = resolve;
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error || new Error('Transaction aborted'));
+    });
+  } finally {
+    db.close();
+  }
 }
 
 async function setShareStatus(id, status) {
   const db = await openDb();
-  await new Promise((resolve, reject) => {
-    const t = db.transaction('kv', 'readwrite');
-    t.objectStore('kv').put({ ...status, at: Date.now() }, `share:${id}`);
-    t.oncomplete = resolve;
-    t.onerror = () => reject(t.error);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      const t = db.transaction('kv', 'readwrite');
+      t.objectStore('kv').put({ ...status, at: Date.now() }, `share:${id}`);
+      t.oncomplete = resolve;
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error || new Error('Transaction aborted'));
+    });
+  } finally {
+    db.close();
+  }
 }
 
 async function broadcast(msg) {

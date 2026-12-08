@@ -217,29 +217,40 @@ async function runSync(interactive = false) {
     return;
   }
   if (!G.isSignedIn() && !interactive) return;
+  if (!interactive && !(await S.isDirty())) return;
+  clearTimeout(syncTimer);
   syncing = true;
   updateSyncStatus();
+  let ok = false;
   try {
     if (!G.isSignedIn()) await G.signIn();
     await S.sync({ onStatus: (s) => { if (s) syncPill.title = s; } });
+    ok = true;
     if (interactive) toast('Synced with Google Drive ✓');
   } catch (err) {
     if (interactive) errorToast(err);
     else console.warn('Background sync failed', err);
   } finally {
     syncing = false;
-    updateSyncStatus();
+    await updateSyncStatus();
+    // If new edits arrived while this sync was running, pick them up shortly.
+    if (ok && G.isSignedIn() && localStorage.getItem('autoSync') !== '0' && (await S.isDirty())) {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => runSync(false), 8000);
+    }
   }
 }
 
 appState.syncNow = runSync;
 
-P.onChange((proj) => {
+P.onChange((proj, info = {}) => {
   appState.setBrandTitle(proj?.settings?.title);
   appState.refreshInboxCount();
   updateSyncStatus();
-  clearTimeout(syncTimer);
-  if (localStorage.getItem('autoSync') !== '0') syncTimer = setTimeout(() => runSync(false), 8000);
+  if (!info.fromSync) {
+    clearTimeout(syncTimer);
+    if (localStorage.getItem('autoSync') !== '0') syncTimer = setTimeout(() => runSync(false), 8000);
+  }
 });
 
 // ---------- files shared from Google Photos ----------

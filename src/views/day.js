@@ -10,7 +10,7 @@ import { icon } from '../icons.js';
 import { addDays, diffDays, fromKey, monthName, todayKey } from '../dates.js';
 import { DEFAULT_VIEW, viewRect, clampView, drawSource, drawOverlay, drawEmpty, ensureFont, kenBurnsZoom, photoAt } from '../compose.js';
 import { createScrubber } from '../scrubber.js';
-import { buildLoop, startLoopAudio } from '../loopcache.js';
+import { buildLoop, startLoopAudio, loopClock } from '../loopcache.js';
 import * as J from '../jobs.js';
 import { momentsFor, getMoments, momentCount, loadStrip } from '../moments.js';
 import { thumbTile, importWithProgress, dayLabel, usedSourceIds, clearUnusedForDay, watchScanBadges } from './inbox.js';
@@ -312,7 +312,10 @@ export async function dayView(key, params) {
   // weighted highest. Scanned in the background on import, so usually ready
   // the moment the day opens.
   const momentsEl = h('div', { class: 'moments' });
-  const fmtT = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+  const fmtT = (t) => {
+    const tenths = Math.max(0, Math.round(t * 10));
+    return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
+  };
   function renderMoments() {
     if (st.mode !== 'video' || st.isCut) return momentsEl.replaceChildren();
     if (st.moments?.length) {
@@ -398,8 +401,10 @@ export async function dayView(key, params) {
   let loop = null;
   let loopPlayer = null;
   let loopToken = 0;
+  let loopTimer = 0;
   function dropLoop() {
     loopToken++;
+    clearTimeout(loopTimer);
     loopPlayer?.stop();
     loopPlayer = null;
     loop?.dispose();
@@ -408,7 +413,6 @@ export async function dayView(key, params) {
   function loopMatches() {
     return loop && loop.blob === st.videoBlob && Math.abs(loop.start - st.start) < 1e-3;
   }
-  let loopTimer = 0;
   function ensureLoop() {
     if (st.mode !== 'video' || !st.videoBlob || loopMatches()) return;
     dropLoop();
@@ -446,6 +450,9 @@ export async function dayView(key, params) {
     st.playing = true;
     st.playStart = performance.now();
     if (st.mode === 'video') {
+      // Unlock Web Audio synchronously inside the tap/drag-release gesture so
+      // sound still plays when buildLoop resolves asynchronously on mobile.
+      if (st.audio) loopClock();
       if (loopMatches()) {
         playFromLoop();
       } else {
@@ -811,7 +818,13 @@ export async function dayView(key, params) {
       let thumb, run;
 
       if (st.mode === 'video') {
-        thumb = await thumbFrom(video, video.videoWidth, video.videoHeight, st.view);
+        const videoNotAtStart = seeking || video.seeking || video.readyState < 2 || (!st.isCut && Math.abs(video.currentTime - st.start) > 0.08);
+        const cachedBmp = videoNotAtStart
+          ? ((loopMatches() && loop.frameAt(0)) || scrubber?.frameAt(st.start) || null)
+          : null;
+        thumb = cachedBmp
+          ? await thumbFrom(cachedBmp, cachedBmp.width, cachedBmp.height, st.view)
+          : await thumbFrom(video, video.videoWidth, video.videoHeight, st.view);
         const clip = { view: { ...st.view }, audio: st.audio, sourceId: st.sourceId,
           start: st.isCut ? (existing?.clip?.start ?? 0) : st.start };
         if (st.isCut) {

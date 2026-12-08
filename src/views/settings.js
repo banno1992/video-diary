@@ -77,7 +77,12 @@ export async function settingsView() {
         updateSpan();
       },
     }, label);
-    const addMonths = (k, m) => { const d = fromKey(k); return toKey(new Date(d.getFullYear(), d.getMonth() + m, d.getDate(), 12)); };
+    const addMonths = (k, m) => {
+      const d = fromKey(k);
+      const targetMonth = d.getMonth() + m;
+      const maxDay = new Date(d.getFullYear(), targetMonth + 1, 0, 12).getDate();
+      return toKey(new Date(d.getFullYear(), targetMonth, Math.min(d.getDate(), maxDay), 12));
+    };
     updateSpan();
     const kbVal = h('strong', {}, `${Math.round(s.kenBurns * 100)}%`);
     const kbSlider = h('input', {
@@ -98,11 +103,15 @@ export async function settingsView() {
       onchange: (on) => localStorage.setItem('autoSync', on ? '1' : '0'),
     });
 
-    // Storage bar percentages
-    const denom = Math.max(1, totalKnown);
+    // Storage bar percentages (include filmstrips & cached AI models reported by browser estimate)
+    const totalFootprint = Math.max(totalKnown, est?.usage || 0);
+    const cacheBytes = Math.max(0, (est?.usage || 0) - totalKnown);
+    const showCache = cacheBytes > 1e6;
+    const denom = Math.max(1, showCache ? totalFootprint : totalKnown);
     const clipsPct = (clipsBytes / denom) * 100;
     const photosPct = (photosBytes / denom) * 100;
     const inboxPct = (inboxBytes / denom) * 100;
+    const cachePct = showCache ? (cacheBytes / denom) * 100 : 0;
 
     // Hide install instructions when already running as an installed PWA
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
@@ -204,17 +213,19 @@ export async function settingsView() {
       h('section', { class: 'card stack-sm' },
         h('div', { class: 'row between' },
           h('span', { class: 'section-kicker' }, 'Device storage'),
-          h('strong', { class: 'small' }, fmtBytes(totalKnown || est?.usage || 0)),
+          h('strong', { class: 'small' }, fmtBytes(totalFootprint)),
         ),
-        totalKnown > 0 && h('div', { class: 'storage-bar', 'aria-hidden': 'true' },
+        (totalKnown > 0 || showCache) && h('div', { class: 'storage-bar', 'aria-hidden': 'true' },
           clipsPct > 0 && h('div', { class: 'sb-clips', style: { width: `${clipsPct}%` } }),
           photosPct > 0 && h('div', { class: 'sb-photos', style: { width: `${photosPct}%` } }),
           inboxPct > 0 && h('div', { class: 'sb-inbox', style: { width: `${inboxPct}%` } }),
+          cachePct > 0 && h('div', { class: 'sb-cache', style: { width: `${cachePct}%` } }),
         ),
         h('div', { class: 'storage-legend small muted' },
           h('span', {}, h('i', { class: 'dot-lg sb-clips' }), `1s Clips (${fmtBytes(clipsBytes)})`),
           h('span', {}, h('i', { class: 'dot-lg sb-photos' }), `Photos (${fmtBytes(photosBytes)})`),
           h('span', {}, h('i', { class: 'dot-lg sb-inbox' }), `Inbox (${fmtBytes(inboxBytes)})`),
+          showCache && h('span', {}, h('i', { class: 'dot-lg sb-cache' }), `App & AI cache (${fmtBytes(cacheBytes)})`),
         ),
         h('p', { class: 'muted small' }, `${inbox.length} item${inbox.length === 1 ? '' : 's'} in inbox · ${usedInbox.length} already used.`),
         h('button', {

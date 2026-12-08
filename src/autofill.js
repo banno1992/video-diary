@@ -73,11 +73,9 @@ export async function runAutofill(plan) {
         run: async (onProgress) => {
           if (P.getDay(key)) return; // filled by hand in the meantime
           const m = await momentsFor(item, { onProgress: (p) => onProgress(p * 0.5) }).catch(() => null);
+          if (P.getDay(key)) return;
           const start = m?.moments?.[0]?.t ?? 0;
           const cut = await M.cutClip(item.blob, start, { outW, outH, onProgress: (p) => onProgress(0.5 + p * 0.5) });
-          const mediaId = M.uid();
-          await M.putAssetBlob(mediaId, cut.blob);
-          P.addMedia({ id: mediaId, kind: 'clip', name: `${key}_clip_${mediaId}.mp4`, mime: 'video/mp4', width: cut.width, height: cut.height, duration: 1, hasAudio: cut.hasAudio });
           // a thumbnail from the chosen second, if the filmstrip stills are saved
           let dayThumb = thumb;
           const strip = await loadStrip(item.id).catch(() => null);
@@ -87,6 +85,9 @@ export async function runAutofill(plan) {
             for (const x of strip.frames) x.bmp.close();
           }
           if (P.getDay(key)) return;
+          const mediaId = M.uid();
+          await M.putAssetBlob(mediaId, cut.blob);
+          P.addMedia({ id: mediaId, kind: 'clip', name: `${key}_clip_${mediaId}.mp4`, mime: 'video/mp4', width: cut.width, height: cut.height, duration: 1, hasAudio: cut.hasAudio });
           await P.setDay(key, {
             kind: 'clip',
             clip: { view: { ...DEFAULT_VIEW }, audio: true, sourceId: item.id, start, mediaId },
@@ -99,17 +100,22 @@ export async function runAutofill(plan) {
         key, label, thumb,
         run: async (onProgress) => {
           if (P.getDay(key)) return;
-          const photos = [];
+          const preparedList = [];
           for (let i = 0; i < items.length; i++) {
+            if (P.getDay(key)) return;
             onProgress(i / items.length);
             const prepared = await M.preparePhoto(items[i].blob);
-            const mediaId = M.uid();
-            await M.putAssetBlob(mediaId, prepared.blob);
-            P.addMedia({ id: mediaId, kind: 'photo', name: `${key}_photo_${mediaId}.jpg`, mime: 'image/jpeg', width: prepared.width, height: prepared.height });
-            photos.push({ mediaId, view: { ...DEFAULT_VIEW }, motion: 'in', sourceId: items[i].id });
+            preparedList.push({ prepared, sourceId: items[i].id });
           }
           onProgress(1);
           if (P.getDay(key)) return;
+          const photos = [];
+          for (const { prepared, sourceId } of preparedList) {
+            const mediaId = M.uid();
+            await M.putAssetBlob(mediaId, prepared.blob);
+            P.addMedia({ id: mediaId, kind: 'photo', name: `${key}_photo_${mediaId}.jpg`, mime: 'image/jpeg', width: prepared.width, height: prepared.height });
+            photos.push({ mediaId, view: { ...DEFAULT_VIEW }, motion: 'in', sourceId });
+          }
           await P.setDay(key, { kind: 'photos', photos, thumb });
         },
       });

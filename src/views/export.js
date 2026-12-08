@@ -31,7 +31,10 @@ function clearPreview() {
   preview = null;
   window.dispatchEvent(new Event('vd-preview-cleared'));
 }
-P.onChange(clearPreview);
+P.onChange((_, info = {}) => {
+  if (info.fromSync && !info.contentChanged) return;
+  clearPreview();
+});
 
 export async function exportView() {
   const project = P.get();

@@ -84,11 +84,11 @@ export function get() {
   return project;
 }
 
-export async function save({ dirty = true } = {}) {
+export async function save({ dirty = true, fromSync = false, contentChanged = true } = {}) {
   rev++;
   await db.put('kv', 'project', project);
   if (dirty) await db.put('kv', 'dirty', true);
-  for (const fn of listeners) fn(project);
+  for (const fn of listeners) fn(project, { dirty, fromSync, contentChanged });
 }
 
 export async function replace(next, opts) {
@@ -132,7 +132,7 @@ export async function setMediaDriveId(id, driveId) {
   const m = project.media[id];
   if (!m || !usedMediaIds().has(id)) return false;
   m.driveId = driveId;
-  await save();
+  await save({ dirty: false, fromSync: true, contentChanged: false });
   return true;
 }
 
