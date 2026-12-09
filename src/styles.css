@@ -1736,3 +1736,83 @@ body:has(.toast:not(.error)) .toast.error {
   overflow-y: auto;
 }
 
+/* Watch modal: clickable repair / sync button on missing days */
+.watch-missing-btn {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 36px);
+  transform: translateX(-50%);
+  z-index: 4;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  padding: 8px 16px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: var(--sage);
+  color: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+}
+.watch-missing-btn:hover { background: var(--sage-deep); }
+.watch-missing-btn[hidden] { display: none; }
+
+/* Inbox: compact live progress bar during best-second / smile scanning */
+.scan-prog-card {
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 9px 13px 10px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 2px 8px rgba(39, 36, 30, 0.04);
+}
+.scan-prog-card[hidden] { display: none; }
+.scan-prog-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.scan-prog-spark {
+  flex: none;
+  font-size: 0.84rem;
+  line-height: 1;
+}
+.scan-prog-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scan-prog-pct {
+  flex: none;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--sage-deep);
+  font-variant-numeric: tabular-nums;
+}
+.scan-prog-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sand);
+  overflow: hidden;
+}
+.scan-prog-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: var(--sage);
+  transition: width 150ms linear;
+}
+.scan-prog-track.indeterminate .scan-prog-fill {
+  width: 35% !important;
+  animation: bar-slide 1.1s ease-in-out infinite;
+}
+
+

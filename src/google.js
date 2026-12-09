@@ -86,8 +86,14 @@ export function signOut() {
   localStorage.removeItem('googleSignedIn');
 }
 
-async function authToken() {
-  if (!isSignedIn()) await signIn({ interactive: false }).catch(() => signIn());
+async function authToken({ interactive = true } = {}) {
+  if (!isSignedIn()) {
+    if (!interactive) {
+      await signIn({ interactive: false });
+    } else {
+      await signIn({ interactive: false }).catch(() => signIn());
+    }
+  }
   return token.access_token;
 }
 
@@ -104,13 +110,13 @@ function safeEndpointLabel(url, method = 'GET') {
 }
 
 async function gfetch(url, opts = {}, retry = true) {
-  const { endpointLabel, ...fetchOpts } = opts;
+  const { endpointLabel, interactive = true, ...fetchOpts } = opts;
   const endpoint = endpointLabel || safeEndpointLabel(url, fetchOpts.method || 'GET');
   let res;
   try {
     res = await fetch(url, {
       ...fetchOpts,
-      headers: { ...(fetchOpts.headers || {}), Authorization: `Bearer ${await authToken()}` },
+      headers: { ...(fetchOpts.headers || {}), Authorization: `Bearer ${await authToken({ interactive })}` },
     });
   } catch (err) {
     if (err && typeof err === 'object') err.endpoint = endpoint;
@@ -192,8 +198,8 @@ export async function uploadFile(blob, name, parentId, fileId) {
   return (await res.json()).id;
 }
 
-export async function downloadFile(fileId) {
-  const res = await gfetch(`${DRIVE}/files/${fileId}?alt=media`);
+export async function downloadFile(fileId, { interactive = true } = {}) {
+  const res = await gfetch(`${DRIVE}/files/${fileId}?alt=media`, { interactive });
   return res.blob();
 }
 

@@ -9,7 +9,7 @@ import { appState } from '../state.js';
 import { h, fill, toast, errorToast, progressDialog, backgroundProgress, keepAwake, objectUrl, confirmDialog, dateDialog, fmtTime, fmtBytes, watchPicker } from '../ui.js';
 import { icon } from '../icons.js';
 import { fromKey, toKey, addDays, monthName, weekdayName } from '../dates.js';
-import { scanState, getMoments } from '../moments.js';
+import { scanState, getMoments, scanProgress } from '../moments.js';
 
 export function dayLabel(key) {
   const d = fromKey(key);
@@ -399,6 +399,53 @@ export async function inboxView() {
     ),
   );
 
+  // Compact live progress bar while background best-second / smile scanning runs
+  const scanLabel = h('span', { class: 'scan-prog-label' }, '');
+  const scanPct = h('span', { class: 'scan-prog-pct' }, '');
+  const scanFill = h('div', { class: 'scan-prog-fill' });
+  const scanTrack = h('div', { class: 'scan-prog-track' }, scanFill);
+  const scanHost = h('div', { class: 'scan-prog-card', hidden: true, role: 'status', 'aria-live': 'polite' },
+    h('div', { class: 'scan-prog-head' },
+      h('span', { class: 'scan-prog-spark', 'aria-hidden': 'true' }, '✨'),
+      scanLabel,
+      scanPct,
+    ),
+    scanTrack,
+  );
+  let scanWasActive = false;
+  let scanHideTimer = null;
+
+  function updateScanBar(state = scanProgress()) {
+    if (state.active) {
+      clearTimeout(scanHideTimer);
+      scanWasActive = true;
+      scanHost.hidden = false;
+      const isModels = state.stage === 'models';
+      scanTrack.classList.toggle('indeterminate', isModels);
+      if (isModels) {
+        scanLabel.textContent = 'Loading smile & laugh detector…';
+        scanPct.textContent = '';
+      } else {
+        const countPart = state.total > 1 ? ` · ${state.currentIndex} of ${state.total}` : '';
+        const namePart = state.total === 1 && state.name ? ` (${state.name})` : '';
+        scanLabel.textContent = `Finding best second${state.total > 1 ? 's' : ''}${countPart}${namePart}`;
+        const pct = Math.round(state.fraction * 100);
+        scanPct.textContent = `${pct}%`;
+        scanFill.style.width = `${pct}%`;
+      }
+    } else if (scanWasActive) {
+      scanWasActive = false;
+      scanTrack.classList.remove('indeterminate');
+      scanLabel.textContent = 'Best seconds ready';
+      scanPct.textContent = '100%';
+      scanFill.style.width = '100%';
+      clearTimeout(scanHideTimer);
+      scanHideTimer = setTimeout(() => { scanHost.hidden = true; }, 1200);
+    } else {
+      scanHost.hidden = true;
+    }
+  }
+
   function renderTip() {
     if (localStorage.getItem('hideInboxTip') === '1') {
       tipHost.replaceChildren();
@@ -689,9 +736,10 @@ export async function inboxView() {
   }
 
   renderTip();
+  updateScanBar();
   render();
 
-  const el = h('div', { class: 'inbox-view' }, tipHost, toolbar, list);
+  const el = h('div', { class: 'inbox-view' }, scanHost, tipHost, toolbar, list);
 
   // Desktop drag-and-drop file import
   let dragDepth = 0;
@@ -717,17 +765,21 @@ export async function inboxView() {
   });
 
   const unwatch = watchScanBadges(el);
-  // Refresh live when imports or background saves finish while viewing Inbox.
+  // Refresh live when imports, background saves, or best-second scans update while viewing Inbox.
   const refresh = () => onAdded([true]);
   const onJob = () => render();
+  const onScanProgress = (e) => updateScanBar(e.detail);
   window.addEventListener('vd-inbox-changed', refresh);
   window.addEventListener('vd-jobs', onJob);
+  window.addEventListener('vd-moments-progress', onScanProgress);
   return {
     el,
     cleanup: () => {
+      clearTimeout(scanHideTimer);
       unwatch();
       window.removeEventListener('vd-inbox-changed', refresh);
       window.removeEventListener('vd-jobs', onJob);
+      window.removeEventListener('vd-moments-progress', onScanProgress);
     },
   };
 }

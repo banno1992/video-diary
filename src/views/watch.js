@@ -7,6 +7,7 @@ import { h, toast } from '../ui.js';
 import { icon } from '../icons.js';
 import { fromKey, monthName } from '../dates.js';
 import { drawSource, drawOverlay, drawEmpty, ensureFont, kenBurnsZoom, photoAt } from '../compose.js';
+import { logError } from '../errors.js';
 
 const PW = 540, PH = 960;
 
@@ -74,11 +75,24 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
     onclick: () => close(),
   }, icon('close', 18));
 
+  const missingBtn = h('button', {
+    type: 'button',
+    class: 'watch-missing-btn',
+    hidden: true,
+    onclick: () => {
+      const cur = slots[activeSlot];
+      const targetHash = cur?.missingHref || `#/day/${filledKeys[idx]}`;
+      close();
+      location.hash = targetHash;
+    },
+  }, '');
+
   const stage = h('div', { class: 'watch-stage' },
     canvas,
     h('button', { class: 'watch-tap watch-tap-l', 'aria-label': 'Previous day', onclick: () => jump(idx - 1) }),
     h('button', { class: 'watch-tap watch-tap-c', 'aria-label': 'Play or pause', onclick: () => togglePlay() }),
     h('button', { class: 'watch-tap watch-tap-r', 'aria-label': 'Next day', onclick: () => jump(idx + 1) }),
+    missingBtn,
   );
 
   const modal = h('div', {
@@ -104,6 +118,7 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
   const createSlot = (v) => ({
     video: v, index: -1, key: null, kind: 'loading',
     view: null, audio: true, url: null, photos: null, seq: 0, ready: false,
+    missingTitle: '', missingSub: '', missingLabel: '', missingHref: '',
   });
   const slots = [createSlot(videos[0]), createSlot(videos[1])];
   let activeSlot = 0;
@@ -125,11 +140,50 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
     slot.view = null;
     slot.audio = true;
     slot.ready = false;
+    slot.missingTitle = '';
+    slot.missingSub = '';
+    slot.missingLabel = '';
+    slot.missingHref = '';
+  }
+
+  function setMissingInfo(slot, err) {
+    slot.kind = 'missing';
+    const dayStr = shortDate(slot.key);
+    const code = err?.code;
+    if (code === 'DRIVE_MISSING') {
+      slot.missingTitle = 'Saved clip missing from Google Drive';
+      slot.missingSub = `Open ${dayStr} to pick a replacement or clear it`;
+      slot.missingLabel = `Open ${dayStr} to fix ›`;
+      slot.missingHref = `#/day/${slot.key}`;
+    } else if (code === 'AUTH_REQUIRED') {
+      slot.missingTitle = 'Backed up in Google Drive';
+      slot.missingSub = 'Sync in Settings to download onto this device';
+      slot.missingLabel = 'Open Settings to sync ›';
+      slot.missingHref = '#/settings';
+    } else if (code === 'UNSYNCED_DEVICE') {
+      slot.missingTitle = 'Clip stored on another device';
+      slot.missingSub = 'Sync that device first to back it up to Drive';
+      slot.missingLabel = `Open ${dayStr} ›`;
+      slot.missingHref = `#/day/${slot.key}`;
+    } else {
+      if (err) logError(err, { source: 'Watch Player', context: { day: slot.key } });
+      slot.missingTitle = 'Couldn\'t load this day\'s clip';
+      slot.missingSub = `Open ${dayStr} to re-save it`;
+      slot.missingLabel = `Open ${dayStr} ›`;
+      slot.missingHref = `#/day/${slot.key}`;
+    }
+  }
+
+  function syncMissingBtn(slot) {
+    const show = slot.ready && slot.kind === 'missing' && !!slot.missingLabel;
+    missingBtn.hidden = !show;
+    if (show) missingBtn.textContent = slot.missingLabel;
   }
 
   function startActiveSlot(slot) {
     startTime = performance.now();
     pausedElapsed = 0;
+    syncMissingBtn(slot);
     if (slot.kind === 'clip') {
       const v = slot.video;
       if (v.currentTime > 0.01) v.currentTime = 0;
@@ -152,10 +206,10 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
 
     try {
       if (day?.clip) {
-        const blob = await S.assetBlob(day.clip.mediaId);
+        const blob = await S.assetBlob(day.clip.mediaId, { interactive: false });
         if (closed || slot.seq !== seq) return;
         if (!blob) {
-          slot.kind = 'missing';
+          setMissingInfo(slot, null);
         } else {
           const url = URL.createObjectURL(blob);
           slot.url = url;
@@ -181,12 +235,12 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
             });
           }
           if (closed || slot.seq !== seq) return;
-          if (v.error) slot.kind = 'missing';
+          if (v.error) setMissingInfo(slot, new Error('Video element failed to decode saved clip'));
         }
       } else if (day?.photos?.length) {
         const photos = [];
         for (const p of day.photos) {
-          const bmp = await M.loadBitmap(await S.assetBlob(p.mediaId));
+          const bmp = await M.loadBitmap(await S.assetBlob(p.mediaId, { interactive: false }));
           if (closed || slot.seq !== seq) {
             bmp.close();
             photos.forEach((x) => x.bitmap.close());
@@ -197,11 +251,11 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
         slot.photos = photos;
         slot.kind = 'photos';
       } else {
-        slot.kind = 'missing';
+        setMissingInfo(slot, null);
       }
-    } catch {
+    } catch (err) {
       if (closed || slot.seq !== seq) return;
-      slot.kind = 'missing';
+      setMissingInfo(slot, err);
     }
 
     slot.ready = true;
@@ -214,6 +268,7 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
     const key = filledKeys[idx];
     sub.textContent = `Day ${idx + 1} of ${filledKeys.length} · ${shortDate(key)}`;
     updateBars(0);
+    missingBtn.hidden = true;
 
     const otherIdx = 1 - activeSlot;
     const standby = slots[otherIdx];
@@ -265,14 +320,16 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
 
     let cur = slots[activeSlot];
     let elapsed = playing ? Math.max(0, (now - startTime) / 1000) : pausedElapsed;
+    const missingHold = 1.8;
 
     // Swap synchronously at the end of a second so the preloaded slot paints immediately.
     if (cur.ready && playing) {
       const doneClip = cur.kind === 'clip' && (
         elapsed >= 1.02 || (cur.video.readyState >= 2 && (cur.video.ended || cur.video.currentTime >= 0.985))
       );
-      const doneOther = (cur.kind === 'photos' || cur.kind === 'missing') && elapsed >= 1.0;
-      if (doneClip || doneOther) {
+      const donePhotos = cur.kind === 'photos' && elapsed >= 1.0;
+      const doneMissing = cur.kind === 'missing' && elapsed >= missingHold;
+      if (doneClip || donePhotos || doneMissing) {
         activateIndex(idx + 1);
         cur = slots[activeSlot];
         elapsed = playing ? Math.max(0, (now - startTime) / 1000) : 0;
@@ -309,13 +366,18 @@ export async function openWatchModal({ keys, title = 'Watch diary' }) {
     } else if (cur.kind === 'missing') {
       ctx.fillStyle = '#27241e';
       ctx.fillRect(0, 0, PW, PH);
-      ctx.fillStyle = '#bfb8ab';
-      ctx.font = '24px system-ui';
+      ctx.fillStyle = '#ece6da';
+      ctx.font = '600 22px system-ui';
       ctx.textAlign = 'center';
-      ctx.fillText('Clip stored on another device', PW / 2, PH / 2);
+      ctx.fillText(cur.missingTitle || 'Clip unavailable', PW / 2, PH / 2 - 22);
+      if (cur.missingSub) {
+        ctx.fillStyle = '#a8a092';
+        ctx.font = '17px system-ui';
+        ctx.fillText(cur.missingSub, PW / 2, PH / 2 + 12);
+      }
       drawOverlay(ctx, project.overlay, key, project.settings.startDate, PW, PH);
       hasPainted = true;
-      updateBars(Math.min(1, elapsed));
+      updateBars(Math.min(1, elapsed / missingHold));
     }
   }
 

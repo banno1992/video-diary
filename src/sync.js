@@ -2,12 +2,32 @@
 // 1. download project.json and merge it with this device's copy
 // 2. upload clips/photos that Drive doesn't have yet
 // 3. upload the merged project.json
+// 4. download any remote clips/photos missing locally so Watch & Export work offline
 import * as P from './project.js';
 import * as G from './google.js';
 import * as M from './media.js';
 import * as db from './db.js';
+import { logError } from './errors.js';
 
 let running = null;
+// Remember 404 Drive file IDs for this session so background sync doesn't
+// repeatedly retry a missing Drive file every few minutes.
+const missingDriveIds = new Set();
+
+function codedError(code, msg) {
+  const err = new Error(msg);
+  err.code = code;
+  return err;
+}
+
+function dayForMediaId(mediaId) {
+  for (const [k, d] of Object.entries(P.get()?.days || {})) {
+    if (d.deleted) continue;
+    if (d.clip?.mediaId === mediaId) return k;
+    if ((d.photos || []).some((p) => p.mediaId === mediaId)) return k;
+  }
+  return null;
+}
 
 export function lastSync() {
   return Number(localStorage.getItem('lastSync') || 0);
@@ -70,20 +90,79 @@ async function doSync({ onStatus } = {}) {
     }
   }
   if (P.revision() === rev && !leftLocal) await db.put('kv', 'dirty', false);
+
+  // Pull down any used remote clips/photos not cached on this device yet so
+  // Watch and Export play locally without mid-playback sign-in prompts.
+  const toDownload = [];
+  for (const m of Object.values(P.get().media)) {
+    if (!m.driveId || !used2.has(m.id) || missingDriveIds.has(m.driveId)) continue;
+    if (!(await M.getAssetBlob(m.id))) toDownload.push(m);
+  }
+  let dl = 0;
+  for (const m of toDownload) {
+    onStatus?.(`Downloading ${++dl} of ${toDownload.length} from Drive…`);
+    try {
+      const blob = await G.downloadFile(m.driveId);
+      const typed = new Blob([blob], { type: m.mime });
+      await M.putAssetBlob(m.id, typed);
+    } catch (err) {
+      if (err?.status === 404 || /not found/i.test(err?.message || '')) {
+        missingDriveIds.add(m.driveId);
+        logError(new Error(`Clip/photo missing from Google Drive (${m.name || m.id})`), {
+          source: 'Drive Sync',
+          context: { day: dayForMediaId(m.id) || 'unknown', file: m.name, mediaId: m.id },
+        });
+      } else {
+        throw err;
+      }
+    }
+  }
+
   localStorage.setItem('lastSync', String(Date.now()));
   onStatus?.('');
   return P.get();
 }
 
 // Get the blob for a clip/photo, downloading it from Drive if this device
-// doesn't have it yet.
-export async function assetBlob(id) {
+// doesn't have it yet. Pass interactive:false during background playback so
+// an expired session never triggers a blocked sign-in popup mid-watch.
+export async function assetBlob(id, { interactive = true } = {}) {
   const local = await M.getAssetBlob(id);
   if (local) return local;
   const meta = P.get().media[id];
-  if (!meta?.driveId) throw new Error('This item is on another device and hasn\'t been backed up yet. Sync on that device first.');
-  const blob = await G.downloadFile(meta.driveId).catch((err) => {
-    if (/not found/i.test(err.message)) throw new Error("A saved clip/photo is missing from Google Drive. Open that day and save it again from the original.");
+  const dayKey = dayForMediaId(id);
+  if (!meta?.driveId) {
+    throw codedError(
+      'UNSYNCED_DEVICE',
+      'This item was saved on another device and hasn\'t been backed up yet. Sync on that device first.',
+    );
+  }
+  if (!interactive && !G.isSignedIn()) {
+    try {
+      await G.signIn({ interactive: false });
+    } catch {
+      throw codedError(
+        'AUTH_REQUIRED',
+        'This item is backed up in Google Drive — tap Sync to download it onto this device.',
+      );
+    }
+  }
+  const blob = await G.downloadFile(meta.driveId, { interactive }).catch((err) => {
+    if (err?.status === 404 || /not found/i.test(err?.message || '')) {
+      missingDriveIds.add(meta.driveId);
+      throw codedError(
+        'DRIVE_MISSING',
+        dayKey
+          ? `Saved clip/photo for ${dayKey} is missing from Google Drive. Open ${dayKey} to pick a replacement or clear the day.`
+          : 'A saved clip/photo is missing from Google Drive.',
+      );
+    }
+    if (!interactive) {
+      throw codedError(
+        'AUTH_REQUIRED',
+        'This item is backed up in Google Drive — tap Sync to download it onto this device.',
+      );
+    }
     throw err;
   });
   const typed = new Blob([blob], { type: meta.mime });

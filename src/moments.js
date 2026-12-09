@@ -86,6 +86,46 @@ function runInWorker(id, blob, duration, onProgress) {
 
 // ---------- one scan per video, shared by everyone who asks ----------
 const running = new Map(); // id -> { promise, progress, stage, started, listeners:Set }
+let batchTotal = 0;
+let batchDone = 0;
+let currentName = '';
+let lastProgressEvent = 0;
+
+function emitProgress(force = false) {
+  const now = performance.now();
+  if (!force && now - lastProgressEvent < 80) return;
+  lastProgressEvent = now;
+  window.dispatchEvent(new CustomEvent('vd-moments-progress', { detail: scanProgress() }));
+}
+
+export function scanProgress() {
+  const activeJobs = [...running.values()];
+  const activeCount = activeJobs.length;
+  const queuedCount = queue.length;
+  if (!activeCount && !queuedCount) {
+    return {
+      active: false, done: 0, total: 0, currentIndex: 0,
+      fraction: 1, videoProgress: 0, stage: null, name: '',
+    };
+  }
+  const cur = activeJobs[0] || null;
+  const videoProgress = cur ? Math.max(0, Math.min(1, cur.progress || 0)) : 0;
+  const stage = cur?.stage || null;
+  const remaining = activeCount + queuedCount;
+  const total = Math.max(batchTotal, batchDone + remaining);
+  const done = Math.max(0, total - remaining);
+  const fraction = total > 0 ? Math.max(0, Math.min(1, (done + videoProgress) / total)) : videoProgress;
+  return {
+    active: true,
+    done,
+    total,
+    currentIndex: Math.min(total, done + 1),
+    fraction,
+    videoProgress,
+    stage,
+    name: currentName,
+  };
+}
 
 function scan(id, blob, duration, save) {
   let job = running.get(id);
@@ -95,9 +135,11 @@ function scan(id, blob, duration, save) {
     const report = (p, stage) => {
       // The first scan downloads the models; don't count that in the time estimate.
       if (job.stage === 'models' && stage !== 'models') job.started = performance.now();
+      const stageChanged = job.stage !== (stage || null);
       job.progress = p;
       job.stage = stage || null;
       for (const fn of job.listeners) fn(p, job.started, job.stage);
+      emitProgress(stageChanged);
     };
     job.promise = runInWorker(id, blob, duration, report)
       .then(async ({ strip, ...rest }) => {
@@ -109,9 +151,14 @@ function scan(id, blob, duration, save) {
         }
         return m;
       })
-      .finally(() => { running.delete(id); announce(id, ready.has(id) ? 'ready' : null); });
+      .finally(() => {
+        running.delete(id);
+        announce(id, ready.has(id) ? 'ready' : null);
+        emitProgress(true);
+      });
     running.set(id, job);
     announce(id, 'scanning');
+    emitProgress(true);
   }
   return job;
 }
@@ -143,8 +190,17 @@ const queue = [];
 let busy = false;
 
 export function queueMoments(items) {
+  let added = 0;
   for (const it of items) {
-    if (it && it.kind === 'video' && it.id && !queue.includes(it.id)) { queue.push(it.id); announce(it.id, 'queued'); }
+    if (it && it.kind === 'video' && it.id && !ready.has(it.id) && !running.has(it.id) && !queue.includes(it.id)) {
+      queue.push(it.id);
+      added++;
+      announce(it.id, 'queued');
+    }
+  }
+  if (added) {
+    batchTotal += added;
+    emitProgress(true);
   }
   pump();
 }
@@ -156,13 +212,31 @@ async function pump() {
     while (queue.length) {
       await new Promise((r) => setTimeout(r, 400)); // let the screen settle first
       const id = queue.shift();
-      if (await getMoments(id)) continue;
+      if (await getMoments(id)) {
+        batchDone++;
+        emitProgress(true);
+        continue;
+      }
       const item = await db.get('inbox', id).catch(() => null);
-      if (!item?.blob || item.kind !== 'video') continue;
+      if (!item?.blob || item.kind !== 'video') {
+        batchDone++;
+        emitProgress(true);
+        continue;
+      }
+      currentName = item.name || '';
+      emitProgress(true);
       await momentsFor(item).catch((err) => console.warn('Moments scan failed', item.name, err));
+      batchDone++;
+      emitProgress(true);
     }
   } finally {
     busy = false;
+    if (!queue.length && !running.size) {
+      batchTotal = 0;
+      batchDone = 0;
+      currentName = '';
+      emitProgress(true);
+    }
   }
 }
 

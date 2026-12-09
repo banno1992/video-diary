@@ -133,7 +133,13 @@ export async function renderMp4({ project, from, to, getBlob, onProgress, signal
       if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
       const key = keys[i];
       const day = days[key] && !days[key].deleted ? days[key] : null;
-      const loaded = await loadDay(day, getBlob, { audio: !!audioCodec });
+      let loaded;
+      try {
+        loaded = await loadDay(day, getBlob, { audio: !!audioCodec });
+      } catch (err) {
+        const msg = err?.message || String(err);
+        throw new Error(msg.includes(key) ? msg : `${key}: ${msg}`);
+      }
       try {
         const times = Array.from({ length: fps }, (_, f) => f / fps);
         const frames = loaded?.kind === 'clip'

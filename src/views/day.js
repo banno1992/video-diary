@@ -14,6 +14,7 @@ import { buildLoop, startLoopAudio, loopClock } from '../loopcache.js';
 import * as J from '../jobs.js';
 import { momentsFor, getMoments, momentCount, loadStrip } from '../moments.js';
 import { thumbTile, importWithProgress, dayLabel, usedSourceIds, clearUnusedForDay, watchScanBadges } from './inbox.js';
+import { logError } from '../errors.js';
 
 const PW = 540, PH = 960; // preview canvas size (half of 1080x1920)
 const MAX_PHOTOS = 4;
@@ -589,10 +590,57 @@ export async function dayView(key, params) {
     if (nextWaitingKey === key) nextWaitingKey = null;
   }
 
+  let missingIssue = null; // { code, message } when existing saved media could not be loaded
+
   function renderControls() {
     const isEmpty = st.mode === 'none';
     editorWrap.hidden = isEmpty;
     if (isEmpty) {
+      if (missingIssue) {
+        const isDriveMissing = missingIssue.code === 'DRIVE_MISSING';
+        const isOtherDevice = missingIssue.code === 'UNSYNCED_DEVICE';
+        const title = isDriveMissing
+          ? 'Saved clip missing from Google Drive'
+          : isOtherDevice
+            ? 'Clip stored on another device'
+            : 'Saved clip is in Google Drive';
+        const body = isDriveMissing
+          ? 'This day\'s saved 1-second clip file is no longer in Google Drive. Pick or add a replacement photo or video below and tap Save — or clear this day so it marks as empty.'
+          : isOtherDevice
+            ? 'That device hasn\'t backed this day\'s clip up to Google Drive yet. Sync on that device first, or pick a replacement below.'
+            : 'Sign in to Google Drive to download this day\'s saved clip onto your device, or pick a replacement below.';
+        fill(emptyPrompt,
+          h('section', { class: 'card empty-card' },
+            h('div', { class: 'empty-ico' }, icon('alert', 22)),
+            h('h3', {}, title),
+            h('p', { class: 'muted small' }, body),
+            h('div', { class: 'row center wrap' },
+              !isDriveMissing && !isOtherDevice && h('button', {
+                class: 'btn primary',
+                onclick: async () => {
+                  try {
+                    await G.signIn();
+                    reload(location.hash);
+                  } catch (err) {
+                    errorToast(err, { source: 'Day Editor' });
+                  }
+                },
+              }, icon('sync', 15), h('span', {}, 'Download from Drive')),
+              h('button', {
+                class: isDriveMissing || isOtherDevice ? 'btn primary' : 'btn',
+                onclick: () => fileInput.click(),
+              }, icon('plus', 16), h('span', {}, 'Add replacement')),
+              h('button', { class: 'btn', onclick: () => openOtherDaysModal() }, 'Other days'),
+            ),
+            existing && h('div', { class: 'row center', style: { marginTop: '8px' } },
+              h('button', { class: 'btn danger small', onclick: clearCurrentDay },
+                isDriveMissing ? 'Clear broken day' : 'Clear saved day'),
+            ),
+          ),
+        );
+        return;
+      }
+
       fill(emptyPrompt,
         h('section', { class: 'card empty-card' },
           h('div', { class: 'empty-ico' }, icon('film', 22)),
@@ -609,6 +657,7 @@ export async function dayView(key, params) {
       );
       return;
     }
+    missingIssue = null;
     emptyPrompt.replaceChildren();
     syncPlayVisual();
     syncZoomSlider();
@@ -772,7 +821,9 @@ export async function dayView(key, params) {
 
   async function clearCurrentDay() {
     if (!(await confirmDialog('Clear this day from your diary? Original media in the inbox is kept.', 'Clear day', { danger: true, title: 'Clear day' }))) return;
+    const oldIds = mediaIdsOf(existing);
     await P.clearDay(key);
+    await removeUnused(oldIds);
     setDirty(false);
     toast('Day cleared');
     location.hash = '#/';
@@ -1020,31 +1071,36 @@ export async function dayView(key, params) {
   }
 
   // ---------- initial state ----------
-  // If a saved clip/photo has gone missing (e.g. lost during a sync), fall back
-  // to the original in the inbox so the day can simply be saved again.
+  // If a saved clip/photo has gone missing (e.g. lost during an older sync), fall
+  // back to the original in the inbox or show an in-editor recovery card.
   const missing = (err) => console.warn('Saved media missing', err);
   let repaired = false;
+  let repairedFromSameDay = false;
   if (existing?.clip) {
     try {
       const blob = await S.assetBlob(existing.clip.mediaId);
       await loadVideo(blob, { isCut: true, sourceId: existing.clip.sourceId, start: 0, view: existing.clip.view, audio: existing.clip.audio !== false });
     } catch (err) {
       const item = existing.clip.sourceId && await M.getInbox(existing.clip.sourceId);
-      if (!item) errorToast(err);
-      else {
+      if (item) {
         missing(err);
         await loadVideo(item.blob, { sourceId: item.id, start: existing.clip.start || 0, view: existing.clip.view, audio: existing.clip.audio !== false });
         repaired = true;
+      } else {
+        logError(err, { source: 'Day Editor', context: { day: key, mediaId: existing.clip.mediaId } });
+        missingIssue = { code: err?.code || 'ERROR', message: err?.message || String(err) };
       }
     }
   } else if (existing?.photos) {
     st.mode = 'photos';
     let lost = 0;
+    let lastErr = null;
     for (const p of existing.photos) {
       try {
         const bitmap = await M.loadBitmap(await S.assetBlob(p.mediaId));
         st.photos.push({ ...p, bitmap, thumbUrl: await bitmapToThumbUrl(bitmap) });
       } catch (err) {
+        lastErr = err;
         const item = p.sourceId && await M.getInbox(p.sourceId);
         if (!item) { lost++; missing(err); continue; }
         missing(err);
@@ -1057,14 +1113,12 @@ export async function dayView(key, params) {
     if (lost) repaired = true;
     if (!st.photos.length) {
       st.mode = 'none';
-      toast("This day's saved photos are missing and the originals aren't in the inbox. Pick new ones.");
       repaired = false;
+      if (lastErr) {
+        logError(lastErr, { source: 'Day Editor', context: { day: key } });
+        missingIssue = { code: lastErr?.code || 'ERROR', message: lastErr?.message || String(lastErr) };
+      }
     }
-  }
-  if (repaired) {
-    setDirty(true);
-    renderControls();
-    toast("Some of this day's saved files were missing, so the originals were reloaded. Tap Save to fix the day.");
   }
 
   const pick = params.get('pick');
@@ -1072,7 +1126,7 @@ export async function dayView(key, params) {
     const item = await M.getInbox(pick);
     if (item) {
       let ok = true;
-      if (existing) {
+      if (existing && !missingIssue) {
         ok = await confirmDialog(
           `${shortDay(key)} already has a saved moment. Replace it with the selected ${item.kind}?`,
           'Use this instead',
@@ -1081,14 +1135,32 @@ export async function dayView(key, params) {
       }
       if (ok) await pickInboxItem(item);
     }
-  } else if (!existing) {
+  } else if (!existing || missingIssue?.code === 'DRIVE_MISSING') {
     const used = usedSourceIds();
     const waiting = (await M.datedInboxItems()).filter((i) => i.dayKey === key && !used.has(i.id));
     const motionOnly = waiting.filter((i) => i.kind === 'video');
     const only = waiting.length === 1 ? waiting[0]
       : waiting.length === 2 && motionOnly.length === 1 && motionOnly[0].live ? motionOnly[0]
         : null;
-    if (only) await pickInboxItem(only);
+    if (only) {
+      const wasBroken = !!missingIssue;
+      await pickInboxItem(only);
+      if (wasBroken) {
+        repaired = true;
+        repairedFromSameDay = true;
+      }
+    }
+  }
+
+  if (repaired) {
+    setDirty(true);
+    renderControls();
+    toast(
+      repairedFromSameDay
+        ? `Saved Drive file was missing — loaded your inbox media for ${shortDay(key)}. Tap Save to repair.`
+        : "Some of this day's saved files were missing, so the originals were reloaded. Tap Save to fix the day.",
+      { ms: 6000 },
+    );
   }
 
   await refreshNextWaiting();

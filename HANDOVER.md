@@ -367,4 +367,20 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - Closing the Google sign-in popup (`popup_closed` / `Popup window closed` / `access_denied`) or cancelling the Picker dialog now throws an `AbortError` so user cancellations close quietly without flashing red error toasts or cluttering the Error log.
   - Bumped `CACHE` in `public/sw.js` to `'video-diary-v12'`.
 
+## 34. Drive clip sync pre-download, missing-clip recovery & Inbox best-second progress bar (Antigravity, 9 Dec 2026)
+
+- **Automatic remote clip download during Sync & coded `assetBlob()` errors (`src/sync.js`, `src/google.js`, `src/render.js`):**
+  - `doSync()` now includes step 4: after saving `project.json`, it downloads any used remote clips/photos (`m.driveId` present, missing in local IndexedDB `assets`) onto the device so Watch and Export play locally and offline without mid-playback Google sign-in prompts. Missing Drive files (`404`) are recorded once in `missingDriveIds` and logged to `Drive Sync` with the affected day key rather than crashing the rest of the sync.
+  - `S.assetBlob(id, { interactive })` now supports `interactive: false` (via `G.downloadFile(fileId, { interactive })`) so background preloads never trigger popup-blocked OAuth windows, and attaches `err.code` (`'DRIVE_MISSING'`, `'AUTH_REQUIRED'`, `'UNSYNCED_DEVICE'`).
+  - `renderMp4()` in `src/render.js` prefixes any `loadDay` error with the failing `YYYY-MM-DD` date key.
+- **Watch player & Day Editor missing-clip recovery (`src/views/watch.js`, `src/views/day.js`, `src/styles.css`):**
+  - `openWatchModal()` passes `{ interactive: false }` to `S.assetBlob()`, renders the true cause on the canvas (`"Saved clip missing from Google Drive"` / `"Backed up in Google Drive"` / `"Clip stored on another device"`), logs unexpected decode failures to `Watch Player`, and surfaces a one-tap `.watch-missing-btn` pill (`Open <day> to fix ›` / `Open Settings to sync ›`).
+  - Opening a day whose Drive file is missing (`DRIVE_MISSING`) in `dayView()` tries `sourceId` in the inbox first, then auto-loads a single waiting same-day inbox upload if available, or shows a dedicated recovery card (`Saved clip missing from Google Drive` with **Add replacement**, **Other days**, and **Clear broken day**) instead of firing a circular `"Open that day…"` error toast.
+  - `clearCurrentDay()` now also calls `removeUnused(mediaIdsOf(existing))` so clearing a broken or unwanted day removes orphaned `project.media` records and blobs.
+- **Live best-second calculation progress bar in Inbox (`src/moments.js`, `src/views/inbox.js`, `src/styles.css`):**
+  - Added `scanProgress()` and throttled `'vd-moments-progress'` events in `src/moments.js` tracking batch queue progress (`currentIndex` of `total`) blended with per-frame worker progress (`0..1`) and `'models'` download stage.
+  - Added a compact live `.scan-prog-card` progress bar at the top of `inboxView()` (`✨ Finding best seconds · 2 of 5` + percentage + smooth sage bar, or indeterminate shimmer while loading the smile/laugh detector, fading out 1.2 s after completion).
+  - Bumped `CACHE` in `public/sw.js` to `'video-diary-v13'`.
+
+
 
