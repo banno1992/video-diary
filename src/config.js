@@ -10,7 +10,7 @@ export function clientId() {
 // Optional Cloudflare Worker URL (see worker/google-photos-proxy.js) used to
 // stream Google Photos Picker video downloads (=dv) with CORS headers.
 // Can be pasted in Settings or set here permanently.
-export const GOOGLE_PHOTOS_PROXY = '';
+export const GOOGLE_PHOTOS_PROXY = 'https://small-dew-e99a.jordanpbannister.workers.dev';
 
 export function photosProxyUrl() {
   const raw = (localStorage.getItem('googlePhotosProxy') || GOOGLE_PHOTOS_PROXY || '').trim();
