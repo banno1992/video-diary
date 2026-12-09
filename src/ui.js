@@ -1,4 +1,5 @@
 // Small DOM helpers: h() builds elements, plus queued toasts, toggle switches, and accessible dialogs.
+import { logError } from './errors.js';
 
 export function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
@@ -53,16 +54,60 @@ export function toggleSwitch({ checked = false, onchange, ariaLabel = '', dark =
   return btn;
 }
 
-// Single toast slot so back-to-back toasts never stack/overlap awkwardly.
+// Separate normal and error toast slots so a routine "Added N items" or
+// "Saved day ✓" toast never wipes out an active error message before it's read.
 let activeToast = null;
 let toastTimer = null;
-export function toast(msg, { error = false, ms = 3200 } = {}) {
+let activeErrorToast = null;
+let errorToastTimer = null;
+
+export function toast(msg, { error = false, ms, log = true, source = 'Toast', context = null } = {}) {
+  const duration = ms ?? (error ? 10000 : 3200);
+  if (error) {
+    if (log) logError(msg, { source, context });
+    if (activeErrorToast) {
+      activeErrorToast.remove();
+      activeErrorToast = null;
+    }
+    clearTimeout(errorToastTimer);
+    const dismiss = () => {
+      clearTimeout(errorToastTimer);
+      el.classList.remove('show');
+      setTimeout(() => {
+        if (activeErrorToast === el) activeErrorToast = null;
+        el.remove();
+      }, 260);
+    };
+    const el = h('div', { class: 'toast error', role: 'alert', 'aria-live': 'assertive' },
+      h('span', { class: 'toast-msg' }, msg),
+      h('button', {
+        type: 'button',
+        class: 'toast-act',
+        onclick: () => {
+          dismiss();
+          location.hash = '#/settings?logs=1';
+        },
+      }, 'Log ›'),
+      h('button', {
+        type: 'button',
+        class: 'toast-close',
+        'aria-label': 'Dismiss error',
+        onclick: dismiss,
+      }, '✕'),
+    );
+    document.body.append(el);
+    activeErrorToast = el;
+    requestAnimationFrame(() => el.classList.add('show'));
+    errorToastTimer = setTimeout(dismiss, duration);
+    return;
+  }
+
   if (activeToast) {
     activeToast.remove();
     activeToast = null;
   }
   clearTimeout(toastTimer);
-  const el = h('div', { class: `toast${error ? ' error' : ''}`, role: 'status', 'aria-live': 'polite' }, msg);
+  const el = h('div', { class: 'toast', role: 'status', 'aria-live': 'polite' }, msg);
   document.body.append(el);
   activeToast = el;
   requestAnimationFrame(() => el.classList.add('show'));
@@ -72,13 +117,14 @@ export function toast(msg, { error = false, ms = 3200 } = {}) {
       if (activeToast === el) activeToast = null;
       el.remove();
     }, 260);
-  }, ms);
+  }, duration);
 }
 
-export function errorToast(err) {
+export function errorToast(err, opts = {}) {
   console.error(err);
   if (err?.name === 'AbortError') return;
-  toast(err?.message || String(err), { error: true, ms: 6000 });
+  logError(err, { source: opts.source || 'App', context: opts.context || null });
+  toast(err?.message || String(err), { error: true, ms: opts.ms ?? 10000, log: false });
 }
 
 // A modal with a progress bar (and optional live 9:16 preview thumbnail).

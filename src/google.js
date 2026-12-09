@@ -2,6 +2,7 @@
 // Uses the browser-only token flow from Google Identity Services: there is
 // no server, and the token lives in memory for about an hour.
 import { clientId } from './config.js';
+import { logError } from './errors.js';
 
 const SCOPES = [
   'https://www.googleapis.com/auth/drive.file', // only files this app creates
@@ -74,11 +75,30 @@ async function authToken() {
   return token.access_token;
 }
 
+function safeEndpointLabel(url, method = 'GET') {
+  try {
+    const u = new URL(url);
+    const suffix = url.endsWith('=dv') ? '=dv' : url.endsWith('=d') ? '=d' : '';
+    const isMediaHost = u.host.endsWith('googleusercontent.com');
+    const path = isMediaHost ? '/[media]' : u.pathname;
+    return `${method} ${u.host}${path}${suffix}`;
+  } catch {
+    return `${method} (url)`;
+  }
+}
+
 async function gfetch(url, opts = {}, retry = true) {
-  const res = await fetch(url, {
-    ...opts,
-    headers: { ...(opts.headers || {}), Authorization: `Bearer ${await authToken()}` },
-  });
+  const endpoint = safeEndpointLabel(url, opts.method || 'GET');
+  let res;
+  try {
+    res = await fetch(url, {
+      ...opts,
+      headers: { ...(opts.headers || {}), Authorization: `Bearer ${await authToken()}` },
+    });
+  } catch (err) {
+    if (err && typeof err === 'object') err.endpoint = endpoint;
+    throw err;
+  }
   if (res.status === 401 && retry) {
     token = null;
     return gfetch(url, opts, false);
@@ -89,7 +109,10 @@ async function gfetch(url, opts = {}, retry = true) {
       const j = await res.json();
       msg = j.error?.message || msg;
     } catch { /* not JSON */ }
-    throw new Error(`Google: ${msg}`);
+    const err = new Error(`Google: ${msg}`);
+    err.status = res.status;
+    err.endpoint = endpoint;
+    throw err;
   }
   return res;
 }
@@ -245,11 +268,11 @@ export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
     const it = items[i];
     const mf = it.mediaFile || {};
     const video = it.type === 'VIDEO';
+    const procStatus = mf.mediaFileMetadata?.videoMetadata?.processingStatus;
     onStatus?.(`Downloading ${i + 1} of ${items.length}…`);
     try {
-      if (video && mf.mediaFileMetadata?.videoMetadata?.processingStatus &&
-          mf.mediaFileMetadata.videoMetadata.processingStatus !== 'READY') {
-        throw new Error('still processing in Google Photos');
+      if (video && procStatus && procStatus !== 'READY') {
+        throw new Error(`still processing in Google Photos (${procStatus})`);
       }
       const r = await gfetch(`${mf.baseUrl}=${video ? 'dv' : 'd'}`);
       const blob = await r.blob();
@@ -260,7 +283,23 @@ export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
       if (it.createTime) file.takenAtHint = Date.parse(it.createTime);
       files.push(file);
     } catch (err) {
-      failed.push(`${mf.filename || 'item'}: ${err.message}`);
+      const isCors = /Failed to fetch|NetworkError|CORS/i.test(err?.message || '');
+      logError(err, {
+        source: 'Google Photos Picker',
+        context: {
+          file: mf.filename || '(unnamed)',
+          itemType: it.type || 'unknown',
+          mime: mf.mimeType || 'unknown',
+          processingStatus: procStatus || undefined,
+          endpoint: err?.endpoint,
+          httpStatus: err?.status,
+          note: isCors ? 'Browser download blocked (CORS on media baseUrl)' : undefined,
+        },
+      });
+      const reason = isCors
+        ? 'Google blocked browser download (use Share from the Google Photos app instead)'
+        : (err?.message || String(err));
+      failed.push(`${mf.filename || 'item'}: ${reason}`);
     }
   }
   close();

@@ -9,18 +9,137 @@ import { icon } from '../icons.js';
 import { usedSourceIds, importWithProgress } from './inbox.js';
 import { planAutofill, runAutofill } from '../autofill.js';
 import { addDays, diffDays, fromKey, toKey, monthName } from '../dates.js';
+import { getErrorLog, clearErrorLog, formatErrorLog } from '../errors.js';
 
-export async function settingsView() {
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fall back to textarea */ }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function settingsView(params) {
   const project = P.get();
   const s = project.settings;
   const el = h('div', { class: 'settings narrow stack' });
+  const errorLogHost = h('div');
+  let showAllLogs = false;
 
   appState.setHero(
     h('div', {},
       h('h2', { class: 'hero-title' }, 'Settings'),
-      h('p', { class: 'hero-sub' }, 'Appearance, diary dates, backup & storage'),
+      h('p', { class: 'hero-sub' }, 'Appearance, diary dates, backup & diagnostics'),
     ),
   );
+
+  function renderErrorLog() {
+    const entries = getErrorLog();
+    const visible = showAllLogs ? entries : entries.slice(0, 5);
+    const fmtWhen = (ts) => {
+      try {
+        return new Date(ts).toLocaleString([], {
+          day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
+        });
+      } catch {
+        return '';
+      }
+    };
+
+    fill(errorLogHost,
+      h('section', { class: 'card stack-sm', id: 'error-log-card' },
+        h('div', { class: 'row between' },
+          h('span', { class: 'section-kicker' }, 'Error log'),
+          entries.length
+            ? h('span', { class: 'pill-badge apricot' }, `${entries.length} recorded`)
+            : h('span', { class: 'pill-badge sage' }, 'No errors'),
+        ),
+        entries.length === 0
+          ? h('p', { class: 'muted small' },
+            'Upload, Google Photos, sync, and save errors are saved here so you can copy and share them if something goes wrong.')
+          : [
+            h('p', { class: 'muted small' },
+              'Copy this log and paste it into chat to share details of any upload, Google Photos, or save error. Sign-in tokens are removed automatically.'),
+            h('div', { class: 'row wrap' },
+              h('button', {
+                type: 'button',
+                class: 'btn small primary',
+                onclick: async () => {
+                  const ok = await copyText(formatErrorLog(entries));
+                  toast(ok ? 'Copied error log — ready to paste ✓' : 'Could not copy automatically');
+                },
+              }, icon('copy', 14), h('span', {}, 'Copy log')),
+              typeof navigator.share === 'function' && h('button', {
+                type: 'button',
+                class: 'btn small sand',
+                onclick: () => {
+                  navigator.share({ title: 'Video Diary Error Log', text: formatErrorLog(entries) }).catch(() => {});
+                },
+              }, icon('share', 14), h('span', {}, 'Share…')),
+              h('button', {
+                type: 'button',
+                class: 'btn small sand',
+                onclick: async () => {
+                  if (!(await confirmDialog(
+                    'Clear all recorded errors from this device?',
+                    'Clear log',
+                    { danger: true, title: 'Clear error log' },
+                  ))) return;
+                  showAllLogs = false;
+                  clearErrorLog();
+                  toast('Error log cleared');
+                },
+              }, icon('trash', 14), h('span', {}, 'Clear')),
+            ),
+            h('div', { class: 'err-list' },
+              visible.map((e) => h('div', { class: 'err-item' },
+                h('div', { class: 'err-head' },
+                  h('div', { class: 'err-meta' },
+                    h('span', { class: 'err-source' }, e.source || 'App'),
+                    h('span', { class: 'err-time' }, `${fmtWhen(e.at)}${e.route ? ` · ${e.route}` : ''}`),
+                  ),
+                  h('button', {
+                    type: 'button',
+                    class: 'err-copy-btn',
+                    title: 'Copy this entry',
+                    'aria-label': 'Copy this error entry',
+                    onclick: async () => {
+                      const ok = await copyText(formatErrorLog([e]));
+                      toast(ok ? 'Copied error entry ✓' : 'Could not copy automatically');
+                    },
+                  }, icon('copy', 13)),
+                ),
+                h('p', { class: 'err-msg' }, e.message),
+                e.detail && h('pre', { class: 'err-detail' }, e.detail),
+              )),
+            ),
+            entries.length > 5 && h('button', {
+              type: 'button',
+              class: 'link-btn',
+              onclick: () => {
+                showAllLogs = !showAllLogs;
+                renderErrorLog();
+              },
+            }, showAllLogs ? 'Show fewer' : `Show all ${entries.length} entries`),
+          ],
+      ),
+    );
+  }
 
   async function computeStorage(inbox) {
     let clipsBytes = 0;
@@ -263,6 +382,9 @@ export async function settingsView() {
         }, usedInbox.length ? `Free up ${fmtBytes(usedBytes)}: remove used originals` : 'No used originals to remove'),
       ),
 
+      // 3b. Persistent diagnostic error log
+      errorLogHost,
+
       // 4. Smart Install card (hidden once installed)
       !isStandalone && h('section', { class: 'card stack-sm' },
         h('span', { class: 'section-kicker' }, 'Install on your phone'),
@@ -282,10 +404,18 @@ export async function settingsView() {
           : h('p', { class: 'small muted' }, 'In Android Chrome, tap ⋮ then "Add to Home screen" (or "Install app"). Once installed, Video Diary appears in the Share menu of Google Photos.'),
       ),
     );
+    renderErrorLog();
   }
 
+  window.addEventListener('vd-error-log', renderErrorLog);
   await render();
-  return el;
+  if (params?.get('logs') === '1') {
+    setTimeout(() => errorLogHost.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  }
+  return {
+    el,
+    cleanup: () => window.removeEventListener('vd-error-log', renderErrorLog),
+  };
 }
 
 // ---------- import files you've already named by date ----------

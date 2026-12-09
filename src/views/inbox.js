@@ -32,7 +32,7 @@ export function importWithProgress(files, opts = {}) {
         onProgress: (i, n) => prog.update(n ? i / n : 1, n ? `${Math.min(i + 1, n)}/${n}` : ''),
       });
       const sum = M.importSummary(added);
-      if (sum.text) toast(sum.text, sum.error ? { error: true, ms: 7000 } : {});
+      if (sum.text) toast(sum.text, sum.error ? { error: true, ms: 10000, log: false } : {});
       await appState.refreshInboxCount();
       window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
       return sum.ok;
@@ -89,7 +89,7 @@ export async function datesFromGooglePhotos() {
     window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
     await appState.refreshInboxCount();
   } catch (err) {
-    errorToast(err);
+    errorToast(err, { source: 'Google Photos Picker' });
   } finally {
     prog.close();
   }
@@ -129,13 +129,20 @@ export function importButtons(onAdded, { compact = false } = {}) {
           toast(`Found the date for ${dated.length} item${dated.length === 1 ? '' : 's'} already in the inbox`);
           window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
         }
-        if (failed.length) toast(`${failed.length} couldn't be downloaded: ${failed[0]}`, { error: true, ms: 8000 });
+        if (failed.length) {
+          toast(`${failed.length} couldn't be downloaded: ${failed[0]}`, { error: true, ms: 10000, log: false });
+        }
         if (files.length) onAdded(await importWithProgress(files));
       } catch (err) {
         prog.close();
         if (/Failed to fetch|NetworkError|CORS/i.test(err.message)) {
-          errorToast(new Error('Google blocked the download in the browser. Use Share from the Google Photos app instead.'));
-        } else errorToast(err);
+          errorToast(new Error('Google blocked the download in the browser. Use Share from the Google Photos app instead.'), {
+            source: 'Google Photos Picker',
+            context: { originalError: err.message, endpoint: err.endpoint },
+          });
+        } else {
+          errorToast(err, { source: 'Google Photos Picker' });
+        }
       }
     },
   }, compact ? 'Google Photos' : 'Google Photos picker');

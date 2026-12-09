@@ -9,6 +9,7 @@ import exifr from 'exifr';
 import * as db from './db.js';
 import { toKey } from './dates.js';
 import { queueMoments, forgetMoments } from './moments.js';
+import { logError } from './errors.js';
 
 export const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -374,6 +375,14 @@ export async function importFiles(files, { onProgress, nameFirst = false } = {})
       added.push(item);
     } catch (err) {
       console.warn('Could not import', file.name, err);
+      logError(err, {
+        source: 'File Import',
+        context: {
+          file: file?.name || '(unnamed)',
+          mime: file?.type || '(none)',
+          size: file?.size != null ? `${file.size} bytes` : undefined,
+        },
+      });
       added.push({ error: `${file.name}: ${err.message || err}` });
     }
   }

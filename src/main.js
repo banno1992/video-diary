@@ -8,6 +8,7 @@ import { loadFontStylesheet } from './compose.js';
 import { appState } from './state.js';
 import { queueUnscanned } from './moments.js';
 import { h, fill, toast, errorToast, releaseUrls, backgroundProgress, keepAwake } from './ui.js';
+import { logError } from './errors.js';
 import { icon } from './icons.js';
 import { calendarView } from './views/calendar.js';
 import { inboxView } from './views/inbox.js';
@@ -15,6 +16,16 @@ import { dayView } from './views/day.js';
 import { designView } from './views/design.js';
 import { exportView } from './views/export.js';
 import { settingsView } from './views/settings.js';
+
+window.addEventListener('error', (e) => {
+  logError(e.error || e.message || 'Uncaught error', {
+    source: 'Uncaught Error',
+    context: e.filename ? { file: e.filename, line: e.lineno, col: e.colno } : null,
+  });
+});
+window.addEventListener('unhandledrejection', (e) => {
+  logError(e.reason || 'Unhandled promise rejection', { source: 'Unhandled Promise' });
+});
 
 // ---------- shell (Sage header + hero band + curved cream sheet + nav) ----------
 const app = document.getElementById('app');
@@ -228,8 +239,11 @@ async function runSync(interactive = false) {
     ok = true;
     if (interactive) toast('Synced with Google Drive ✓');
   } catch (err) {
-    if (interactive) errorToast(err);
-    else console.warn('Background sync failed', err);
+    if (interactive) errorToast(err, { source: 'Drive Sync' });
+    else {
+      console.warn('Background sync failed', err);
+      logError(err, { source: 'Background Sync' });
+    }
   } finally {
     syncing = false;
     await updateSyncStatus();
@@ -263,7 +277,7 @@ async function receiveShared() {
       onProgress: (i, n) => prog.update(n ? i / n : 1, n ? `${Math.min(i + 1, n)}/${n}` : ''),
     });
     const sum = M.importSummary(added);
-    if (sum.text) toast(sum.text, sum.error ? { error: true, ms: 7000 } : {});
+    if (sum.text) toast(sum.text, sum.error ? { error: true, ms: 10000, log: false } : {});
     await appState.refreshInboxCount();
     // Skipped duplicates still count for jumping to their day.
     window.dispatchEvent(new CustomEvent('vd-inbox-changed'));
@@ -292,7 +306,7 @@ async function start() {
   const shareId = params.get('shared');
   if (shareId) history.replaceState(null, '', location.pathname + (location.hash || '#/inbox'));
   route();
-  if (shareId) handleShare(shareId).catch(errorToast);
+  if (shareId) handleShare(shareId).catch((err) => errorToast(err, { source: 'Share Target' }));
   // Scan older inbox videos for their best moments once things have settled.
   setTimeout(() => queueUnscanned().catch(() => {}), 4000);
   // Look again for dates in items imported before date checks got stricter.

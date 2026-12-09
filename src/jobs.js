@@ -1,6 +1,7 @@
 // Background saving: heavy work (cutting a clip, preparing photos) runs one
 // job at a time while you carry on, with a floating progress pill.
 import { h, toast, errorToast, stripStack, keepAwake } from './ui.js';
+import { logError } from './errors.js';
 
 const queue = [];
 const pending = new Map(); // dayKey -> { label, thumb }
@@ -66,7 +67,8 @@ async function next() {
     toast(`Saved ${job.label} ✓`);
   } catch (err) {
     state = 'failed';
-    errorToast(new Error(`Couldn't save ${job.label}: ${err.message || err}`));
+    logError(err, { source: 'Day Save', context: { day: job.key, label: job.label } });
+    toast(`Couldn't save ${job.label}: ${err?.message || err}`, { error: true, ms: 10000, log: false });
   } finally {
     const stillQueued = queue.some((q) => q.key === job.key);
     if (!stillQueued) {

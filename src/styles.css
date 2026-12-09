@@ -1302,7 +1302,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   z-index: 60;
   transform: translate(-50%, 16px);
   opacity: 0;
-  transition: transform 220ms ease, opacity 220ms ease;
+  transition: transform 220ms ease, opacity 220ms ease, bottom 220ms ease;
   background: var(--ink);
   color: var(--cream);
   padding: 10px 18px;
@@ -1313,9 +1313,59 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   box-shadow: 0 8px 26px rgba(26, 22, 16, 0.34);
 }
 .toast.show { transform: translate(-50%, 0); opacity: 1; }
-.toast.error { background: #7a2320; color: #ffeceb; }
+.toast.error {
+  z-index: 62;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: min(92vw, 460px);
+  border-radius: 16px;
+  padding: 10px 10px 10px 15px;
+  background: #7a2320;
+  color: #ffeceb;
+  border: 1px solid rgba(255, 220, 218, 0.22);
+}
+.toast-msg {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.toast-act {
+  flex: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.toast-act:hover { background: rgba(255, 255, 255, 0.28); }
+.toast-close {
+  flex: none;
+  border: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  background: transparent;
+  color: rgba(255, 236, 235, 0.82);
+  cursor: pointer;
+}
+.toast-close:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+body:has(.toast:not(.error)) .toast.error {
+  bottom: calc(var(--nav-h) + 68px + env(safe-area-inset-bottom));
+}
 @media (min-width: 860px) {
   .toast { bottom: 24px; }
+  body:has(.toast:not(.error)) .toast.error { bottom: 74px; }
 }
 
 /* Background work pills (saves: src/jobs.js, imports: backgroundProgress in src/ui.js),
@@ -1602,3 +1652,87 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   height: auto;
   object-fit: contain;
 }
+
+/* Settings: Persistent Diagnostic Error Log */
+#error-log-card {
+  scroll-margin-top: 72px;
+}
+.err-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.err-item {
+  background: var(--cream);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.err-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.err-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.err-source {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.err-time {
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.err-copy-btn {
+  flex: none;
+  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--muted);
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.err-copy-btn:hover { color: var(--ink); border-color: var(--border-strong); }
+.err-msg {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+.err-detail {
+  margin: 2px 0 0;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--sand);
+  color: var(--ink-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.71rem;
+  line-height: 1.42;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 130px;
+  overflow-y: auto;
+}
+

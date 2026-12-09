@@ -333,3 +333,22 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 - **Tap-to-preview lightbox sheet (`openInboxPreviewModal` in `src/views/inbox.js`, `src/styles.css`):**
   - Tapping a tile on an unfilled day still jumps straight into Day Editor for speed, whereas tapping any tile on an already-filled or out-of-range day (`Extras` / `Used`) opens a preview bottom sheet with full video/photo playback and explicit actions: **Use for empty `<adjacent day>` ›**, **Open `<day>` in editor** / **Use for `<day>` instead**, **Move to date…** (via `dateDialog`), and **Remove from inbox**.
   - Bumped `CACHE` in `public/sw.js` to `'video-diary-v9'`.
+
+## 32. Persistent diagnostic Error Log & non-clobbered error toasts (Antigravity, 9 Dec 2026)
+
+- **Why error messages flashed away unread (`src/ui.js`, `src/styles.css`):**
+  - Previously `toast()` shared a single `activeToast` slot for both status and `{ error: true }` toasts. When an import or Google Photos pick failed on one item (`toast("1 couldn't be downloaded…", { error: true })`), the subsequent `"Added N items"` or `"Saved <day> ✓"` status toast fired ~200ms later and immediately removed the red error toast.
+  - Separated `activeErrorToast` / `errorToastTimer` from `activeToast` / `toastTimer` so routine status toasts never overwrite an active error toast; when both are on screen simultaneously, `body:has(.toast:not(.error)) .toast.error` lifts the error toast cleanly above the status pill.
+  - Extended default error toast duration to `10000ms` and added **`Log ›`** (navigating straight to `#/settings?logs=1`) and **`✕`** dismiss buttons.
+- **Privacy-safe persistent Error Log (`src/errors.js`):**
+  - New `logError()`, `getErrorLog()`, `clearErrorLog()`, `formatErrorLog()`, and `redact()` persisted in `localStorage['vd_error_log']` (capped at 60 entries, with in-memory fallback if storage quota is full) and broadcasting `'vd-error-log'`.
+  - `redact()` automatically strips OAuth bearer tokens (`Bearer …`, `ya29.*`), Google Photos secret `googleusercontent.com` media capability paths (preserving hostname and `=dv` / `=d` suffix), and Drive `upload_id` parameters so copied logs are safe to paste directly into chat.
+  - Deduplicates via `err._vdLogId` when an error is logged with rich context at a catch site and then surfaced via `errorToast(err)`.
+- **Rich diagnostic capture across upload, Google Photos, save & sync (`src/google.js`, `src/media.js`, `src/views/inbox.js`, `src/jobs.js`, `src/main.js`):**
+  - `gfetch()` in `src/google.js` attaches `err.endpoint` (via `safeEndpointLabel()`, e.g. `GET lh3.googleusercontent.com/[media]=dv` or `POST photospicker.googleapis.com/v1/sessions`) and `err.status`.
+  - `pickFromGooglePhotos()` now logs every per-item failure to `Google Photos Picker` with `{ file, itemType, mime, processingStatus, endpoint, httpStatus, note }` and translates browser `Failed to fetch` / CORS rejections on `baseUrl` into actionable copy explaining the Share-sheet workaround.
+  - `importFiles()` in `src/media.js` logs per-file decode/import failures to `File Import` with `{ file, mime, size }`; `src/jobs.js` logs `Day Save` failures with stack + `{ day, label }`; `src/main.js` logs `Drive Sync`, `Background Sync`, `Share Target`, global `Uncaught Error`, and `Unhandled Promise` rejections.
+- **Settings Error Log card (`src/views/settings.js`, `src/styles.css`):**
+  - Added an **Error log** card in Settings (live-updated on `'vd-error-log'` without resetting unsaved diary form inputs, and auto-scrolled into view when opened via `#/settings?logs=1`) with **Copy log** (formatted header with PWA/Browser mode, online state, User-Agent, timestamps, sources, routes, messages, and redacted context/stacks), **Share…** (via `navigator.share` when supported), **Clear**, and per-entry copy buttons.
+  - Bumped `CACHE` in `public/sw.js` to `'video-diary-v10'`.
+
