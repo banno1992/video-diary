@@ -3,13 +3,14 @@ import * as G from '../google.js';
 import * as S from '../sync.js';
 import * as M from '../media.js';
 import { appState, isDarkMode, setDarkMode } from '../state.js';
-import { GOOGLE_CLIENT_ID } from '../config.js';
-import { h, fill, toast, confirmDialog, fmtBytes, toggleSwitch, watchPicker } from '../ui.js';
+import { GOOGLE_CLIENT_ID, GOOGLE_PHOTOS_PROXY, photosProxyUrl } from '../config.js';
+import { h, fill, toast, errorToast, confirmDialog, fmtBytes, toggleSwitch, watchPicker } from '../ui.js';
 import { icon } from '../icons.js';
 import { usedSourceIds, importWithProgress } from './inbox.js';
 import { planAutofill, runAutofill } from '../autofill.js';
 import { addDays, diffDays, fromKey, toKey, monthName } from '../dates.js';
 import { getErrorLog, clearErrorLog, formatErrorLog } from '../errors.js';
+import photosWorkerCode from '../../worker/google-photos-proxy.js?raw';
 
 async function copyText(text) {
   if (navigator.clipboard?.writeText) {
@@ -311,10 +312,10 @@ export async function settingsView(params) {
       // 1b. Import files already named by date
       namedImportCard(),
 
-      // 2. Google Drive backup (hooks preserved for upcoming Google sign-in work)
+      // 2. Google Drive backup & Google Photos video proxy
       h('section', { class: 'card stack-sm' },
         h('div', { class: 'row between' },
-          h('span', { class: 'section-kicker' }, 'Google Drive backup'),
+          h('span', { class: 'section-kicker' }, 'Google Drive & Photos'),
           driveStatusPill,
         ),
         !GOOGLE_CLIENT_ID && h('label', { class: 'field' },
@@ -332,7 +333,7 @@ export async function settingsView(params) {
           ),
         ),
         G.isConfigured() ? [
-          h('p', { class: 'small' }, G.isSignedIn() ? 'Signed in to Google Drive ✓' : G.wasSignedIn() ? 'Signed in before. Tap Sync to reconnect.' : 'Not signed in yet.'),
+          h('p', { class: 'small' }, G.isSignedIn() ? 'Signed in to Google ✓' : G.wasSignedIn() ? 'Signed in before. Tap Sync to reconnect.' : 'Not signed in yet.'),
           h('p', { class: 'muted small' }, last ? `Last synced ${new Date(last).toLocaleString()}` : 'Never synced'),
           h('div', { class: 'row wrap' },
             h('button', { class: 'btn primary', onclick: async () => { await appState.syncNow(true); render(); } }, icon('sync', 15), h('span', {}, 'Sync now')),
@@ -343,6 +344,7 @@ export async function settingsView(params) {
             autoSyncSwitch,
           ),
           h('p', { class: 'muted small' }, 'Everything is kept in a "Video Diary" folder in your Google Drive. The app can only see files it creates.'),
+          photosProxySubSection(render),
         ] : h('p', { class: 'muted small' }, 'Add a Client ID to enable Drive backup and the Google Photos picker. Your diary works fully offline on this device in the meantime.'),
       ),
 
@@ -524,3 +526,106 @@ function namedImportCard() {
     folderInput,
   );
 }
+
+// ---------- Google Photos Picker video download proxy ----------
+function photosProxySubSection(onChanged) {
+  const current = photosProxyUrl();
+  const hasLocalOverride = !!localStorage.getItem('googlePhotosProxy');
+  const proxyInput = h('input', {
+    type: 'url',
+    class: 'pill-input',
+    placeholder: 'https://video-diary-photos-proxy.you.workers.dev',
+    value: localStorage.getItem('googlePhotosProxy') || GOOGLE_PHOTOS_PROXY || '',
+  });
+
+  let setupOpen = false;
+  const setupDrawer = h('div', { class: 'info-drawer small muted', hidden: true },
+    h('p', {},
+      'Google blocks browsers from downloading videos straight from the Google Photos Picker (while Android Share strips dates on iPhone .MOV clips). A tiny free Cloudflare Worker streams your picked videos through with their exact Google Photos dates intact:'),
+    h('p', {},
+      '1. At ', h('strong', {}, 'dash.cloudflare.com'), ' (free), open ',
+      h('strong', {}, 'Compute (Workers) → Workers & Pages → Create → Start with Hello World! → Deploy'), '.'),
+    h('p', {},
+      '2. Tap ', h('strong', {}, 'Edit code'), ', replace everything with the Worker code below, and tap ', h('strong', {}, 'Deploy'), ':'),
+    h('div', { class: 'row' },
+      h('button', {
+        type: 'button',
+        class: 'btn small sand',
+        onclick: async () => {
+          const ok = await copyText(photosWorkerCode);
+          toast(ok ? 'Copied Cloudflare Worker code ✓' : 'Could not copy automatically');
+        },
+      }, icon('copy', 14), h('span', {}, 'Copy Worker code')),
+    ),
+    h('p', {},
+      '3. Paste your ', h('code', {}, 'https://….workers.dev'), ' URL below and tap ', h('strong', {}, 'Save & test'), '.'),
+  );
+
+  const setupBtn = h('button', {
+    type: 'button',
+    class: 'info-pill-btn',
+    'aria-expanded': 'false',
+    onclick: () => {
+      setupOpen = !setupOpen;
+      setupDrawer.hidden = !setupOpen;
+      setupBtn.setAttribute('aria-expanded', String(setupOpen));
+      setupBtn.classList.toggle('active', setupOpen);
+    },
+  }, icon('info', 13), h('span', {}, '2-min setup'));
+
+  const saveBtn = h('button', {
+    type: 'button',
+    class: 'btn small primary',
+    onclick: async () => {
+      const raw = proxyInput.value.trim();
+      if (!raw) {
+        localStorage.removeItem('googlePhotosProxy');
+        toast('Google Photos proxy cleared');
+        onChanged?.();
+        return;
+      }
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Testing…';
+      try {
+        const clean = await G.testPhotosProxy(raw);
+        localStorage.setItem('googlePhotosProxy', clean);
+        toast('Google Photos video proxy connected ✓');
+        onChanged?.();
+      } catch (err) {
+        errorToast(err, { source: 'Google Photos Proxy' });
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save & test';
+      }
+    },
+  }, 'Save & test');
+
+  return h('div', { class: 'stack-xs', style: { paddingTop: '10px', borderTop: '1px solid var(--border)' } },
+    h('div', { class: 'row between wrap' },
+      h('div', { class: 'row', style: { gap: '8px' } },
+        h('strong', { class: 'small' }, 'Google Photos video proxy'),
+        current
+          ? h('span', { class: 'pill-badge sage' }, 'Active')
+          : h('span', { class: 'pill-badge apricot' }, 'Needed for videos'),
+      ),
+      setupBtn,
+    ),
+    setupDrawer,
+    !GOOGLE_PHOTOS_PROXY || hasLocalOverride || !current ? [
+      h('div', { class: 'row wrap' },
+        h('div', { style: { flex: '1 1 210px', minWidth: '0' } }, proxyInput),
+        saveBtn,
+        hasLocalOverride && h('button', {
+          type: 'button',
+          class: 'btn small sand',
+          onclick: () => {
+            localStorage.removeItem('googlePhotosProxy');
+            toast('Google Photos proxy removed');
+            onChanged?.();
+          },
+        }, 'Clear'),
+      ),
+    ] : h('p', { class: 'muted small' }, `Using built-in proxy (${current})`),
+  );
+}
+

@@ -312,6 +312,8 @@ export async function importFiles(files, { onProgress, nameFirst = false } = {})
   const queue = [...files].sort((a, b) => isVideo(a) - isVideo(b));
   const photoDates = new Map();
   const known = await inboxFingerprints().catch(() => new Map());
+  const googleDates = (await db.get('kv', 'googleDates').catch(() => null)) || {};
+  const stem = (n = '') => n.toLowerCase().replace(/\.[^.]+$/, '').replace(/\s*\(\d+\)$/, '');
   let i = 0;
   while (queue.length) {
     let file = queue.shift();
@@ -347,6 +349,10 @@ export async function importFiles(files, { onProgress, nameFirst = false } = {})
         dateFrom = 'metadata';
       }
       if (!date) { date = dateFromName(file.name); if (date) dateFrom = 'name'; }
+      if (!date && googleDates[stem(file.name)]) {
+        date = new Date(googleDates[stem(file.name)]);
+        dateFrom = 'google';
+      }
       // No date anywhere in the file: park it under "No date found" (on the
       // file's own time for now) so it can be dated by hand or from Google Photos.
       let undated = false;

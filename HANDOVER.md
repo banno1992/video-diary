@@ -352,3 +352,19 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - Added an **Error log** card in Settings (live-updated on `'vd-error-log'` without resetting unsaved diary form inputs, and auto-scrolled into view when opened via `#/settings?logs=1`) with **Copy log** (formatted header with PWA/Browser mode, online state, User-Agent, timestamps, sources, routes, messages, and redacted context/stacks), **Share…** (via `navigator.share` when supported), **Clear**, and per-entry copy buttons.
   - Bumped `CACHE` in `public/sw.js` to `'video-diary-v10'`.
 
+## 33. Google Photos Picker video download proxy & date retention (Antigravity, 9 Dec 2026)
+
+- **Root cause confirmed from live Android PWA Error Log:**
+  - Picking `.MOV` / `.MP4` videos in the Google Photos Picker succeeded (`POST photospicker.googleapis.com/v1/sessions` + `GET .../v1/mediaItems` with `processingStatus: READY` and real `createTime`), but `GET lh3.googleusercontent.com/...=dv` threw `TypeError: Failed to fetch` because `=dv` redirects (`302`) to `video-downloads.googleusercontent.com`, which omits `Access-Control-Allow-Origin` headers for browser `fetch()`. Meanwhile, sharing iPhone `.MOV` videos via Android Share loses their embedded capture timestamp in Google Photos' exported file.
+- **Stateless Cloudflare Worker CORS proxy (`worker/google-photos-proxy.js`, `worker/wrangler.toml`):**
+  - Added a zero-storage, streaming Cloudflare Worker (~145 lines) locked to `https://banno1992.github.io` (+ localhost dev ports) and `*.googleusercontent.com` / `*.googlevideo.com` targets.
+  - Accepts `X-Target-Url` + `Authorization: Bearer …`, follows Google's `302` redirect to `video-downloads.googleusercontent.com` manually while stripping the OAuth Bearer token across cross-origin redirect hops (with fallback retry if challenged on an allowlisted Google media host), and streams video bytes straight back with CORS headers. Exposes `GET /` (`{ ok: true, service: 'video-diary-google-photos-proxy' }`) for live health testing.
+- **Client integration & Settings setup (`src/config.js`, `src/google.js`, `src/views/settings.js`, `src/errors.js`):**
+  - Added `GOOGLE_PHOTOS_PROXY` and `photosProxyUrl()` in `src/config.js`, plus `fetchPhotosMedia()` and `testPhotosProxy()` in `src/google.js`. When a proxy URL is set, `pickFromGooglePhotos()` downloads `${mf.baseUrl}=dv` / `=d` through it while keeping `it.createTime` (`file.takenAtHint`) intact in a single step.
+  - Added **Google Photos video proxy** inside **Settings → Google Drive & Photos** (`photosProxySubSection()`) with **Save & test**, **2-min setup** instructions, and a one-tap **Copy Worker code** button (via `?raw` import of `worker/google-photos-proxy.js`).
+- **Automatic Google Photos date retention & quiet popup cancellation (`src/google.js`, `src/media.js`):**
+  - `pickGooglePhotosItems()` now caches `stem(filename) -> createTime` in IndexedDB (`kv` `'googleDates'`), and `importFiles()` in `src/media.js` checks `'googleDates'` whenever a file lacks embedded date metadata.
+  - Closing the Google sign-in popup (`popup_closed` / `Popup window closed` / `access_denied`) or cancelling the Picker dialog now throws an `AbortError` so user cancellations close quietly without flashing red error toasts or cluttering the Error log.
+  - Bumped `CACHE` in `public/sw.js` to `'video-diary-v11'`.
+
+

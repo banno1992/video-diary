@@ -1,7 +1,8 @@
 // Google sign-in, Drive backup/sync and the Google Photos Picker.
 // Uses the browser-only token flow from Google Identity Services: there is
 // no server, and the token lives in memory for about an hour.
-import { clientId } from './config.js';
+import { clientId, photosProxyUrl } from './config.js';
+import * as db from './db.js';
 import { logError } from './errors.js';
 
 const SCOPES = [
@@ -15,6 +16,12 @@ const MEDIA_FOLDER = 'media';
 let token = null; // { access_token, expiresAt }
 let tokenClient = null;
 let gisLoading = null;
+
+function abortError(msg) {
+  const e = new Error(msg);
+  e.name = 'AbortError';
+  return e;
+}
 
 function loadGis() {
   if (window.google?.accounts?.oauth2) return Promise.resolve();
@@ -51,12 +58,21 @@ export async function signIn({ interactive = true } = {}) {
       client_id: clientId(),
       scope: SCOPES,
       callback: (resp) => {
-        if (resp.error) return reject(new Error(resp.error_description || resp.error));
+        if (resp.error) {
+          if (resp.error === 'access_denied') return reject(abortError('Sign-in cancelled'));
+          return reject(new Error(resp.error_description || resp.error));
+        }
         token = { access_token: resp.access_token, expiresAt: Date.now() + resp.expires_in * 1000 };
         localStorage.setItem('googleSignedIn', '1');
         resolve(token);
       },
-      error_callback: (err) => reject(new Error(err.message || err.type || 'Sign-in cancelled')),
+      error_callback: (err) => {
+        const msg = err?.message || err?.type || 'Sign-in cancelled';
+        if (err?.type === 'popup_closed' || /popup_closed|Popup window closed/i.test(msg)) {
+          return reject(abortError('Sign-in popup closed'));
+        }
+        reject(new Error(msg));
+      },
     });
     tokenClient.requestAccessToken({ prompt: interactive ? '' : 'none' });
   });
@@ -88,12 +104,13 @@ function safeEndpointLabel(url, method = 'GET') {
 }
 
 async function gfetch(url, opts = {}, retry = true) {
-  const endpoint = safeEndpointLabel(url, opts.method || 'GET');
+  const { endpointLabel, ...fetchOpts } = opts;
+  const endpoint = endpointLabel || safeEndpointLabel(url, fetchOpts.method || 'GET');
   let res;
   try {
     res = await fetch(url, {
-      ...opts,
-      headers: { ...(opts.headers || {}), Authorization: `Bearer ${await authToken()}` },
+      ...fetchOpts,
+      headers: { ...(fetchOpts.headers || {}), Authorization: `Bearer ${await authToken()}` },
     });
   } catch (err) {
     if (err && typeof err === 'object') err.endpoint = endpoint;
@@ -234,7 +251,9 @@ export async function pickGooglePhotosItems({ onStatus, signal } = {}) {
   while (!s.mediaItemsSet) {
     if (signal?.aborted || Date.now() > deadline) {
       await gfetch(`${PICKER}/sessions/${session.id}`, { method: 'DELETE' }).catch(() => {});
-      throw new Error('Google Photos picking was cancelled.');
+      throw signal?.aborted
+        ? abortError('Google Photos picking was cancelled.')
+        : new Error('Google Photos picking timed out.');
     }
     const wait = parseFloat(s.pollingConfig?.pollInterval || '3s') * 1000 || 3000;
     await new Promise((r) => setTimeout(r, Math.max(2000, wait)));
@@ -250,6 +269,8 @@ export async function pickGooglePhotosItems({ onStatus, signal } = {}) {
     pageToken = page.nextPageToken;
   } while (pageToken);
 
+  await rememberGoogleDates(items);
+
   // Call close() once done with the items (their download links need the session).
   const close = () => gfetch(`${PICKER}/sessions/${session.id}`, { method: 'DELETE' }).catch(() => {});
   return { items, close };
@@ -257,6 +278,55 @@ export async function pickGooglePhotosItems({ onStatus, signal } = {}) {
 
 export const pickedName = (it) => it.mediaFile?.filename || '';
 export const pickedTime = (it) => (it.createTime ? new Date(it.createTime) : null);
+
+const stem = (name = '') => name.toLowerCase().replace(/\.[^.]+$/, '').replace(/\s*\(\d+\)$/, '');
+
+async function rememberGoogleDates(items) {
+  try {
+    const existing = (await db.get('kv', 'googleDates')) || {};
+    let changed = false;
+    for (const it of items) {
+      const s = stem(pickedName(it));
+      const t = pickedTime(it);
+      if (s && t) {
+        existing[s] = t.getTime();
+        changed = true;
+      }
+    }
+    if (changed) await db.put('kv', 'googleDates', existing);
+  } catch { /* non-fatal */ }
+}
+
+export async function testPhotosProxy(rawUrl) {
+  const url = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!url) throw new Error('Paste your Cloudflare Worker URL first.');
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new Error('That does not look like a valid URL.');
+  }
+  if (u.protocol !== 'https:' && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') {
+    throw new Error('Proxy URL must start with https://');
+  }
+  const res = await fetch(url, { method: 'GET' });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    throw new Error(`Proxy check failed (HTTP ${res.status})`);
+  }
+  return url;
+}
+
+async function fetchPhotosMedia(mediaUrl) {
+  const proxy = photosProxyUrl();
+  if (proxy) {
+    return gfetch(proxy, {
+      headers: { 'X-Target-Url': mediaUrl },
+      endpointLabel: `GET [photos-proxy] -> ${safeEndpointLabel(mediaUrl, 'GET').slice(4)}`,
+    });
+  }
+  return gfetch(mediaUrl);
+}
 
 export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
   const { items: all, close } = await pickGooglePhotosItems({ onStatus, signal });
@@ -274,7 +344,7 @@ export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
       if (video && procStatus && procStatus !== 'READY') {
         throw new Error(`still processing in Google Photos (${procStatus})`);
       }
-      const r = await gfetch(`${mf.baseUrl}=${video ? 'dv' : 'd'}`);
+      const r = await fetchPhotosMedia(`${mf.baseUrl}=${video ? 'dv' : 'd'}`);
       const blob = await r.blob();
       const file = new File([blob], mf.filename || (video ? 'video.mp4' : 'photo.jpg'), {
         type: mf.mimeType || blob.type,
@@ -283,6 +353,7 @@ export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
       if (it.createTime) file.takenAtHint = Date.parse(it.createTime);
       files.push(file);
     } catch (err) {
+      const hasProxy = !!photosProxyUrl();
       const isCors = /Failed to fetch|NetworkError|CORS/i.test(err?.message || '');
       logError(err, {
         source: 'Google Photos Picker',
@@ -291,13 +362,18 @@ export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
           itemType: it.type || 'unknown',
           mime: mf.mimeType || 'unknown',
           processingStatus: procStatus || undefined,
+          proxyConfigured: hasProxy ? 'yes' : 'no',
           endpoint: err?.endpoint,
           httpStatus: err?.status,
-          note: isCors ? 'Browser download blocked (CORS on media baseUrl)' : undefined,
+          note: isCors
+            ? (hasProxy ? 'Network or CORS error reaching configured proxy' : 'Browser video download blocked without Google Photos proxy')
+            : undefined,
         },
       });
       const reason = isCors
-        ? 'Google blocked browser download (use Share from the Google Photos app instead)'
+        ? (hasProxy
+          ? 'Could not reach your Google Photos proxy (check the URL in Settings)'
+          : 'Needs the Google Photos video proxy (set up in Settings → Google Photos video proxy)')
         : (err?.message || String(err));
       failed.push(`${mf.filename || 'item'}: ${reason}`);
     }
@@ -305,3 +381,4 @@ export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
   close();
   return { files, failed, skipped: all.length - items.length };
 }
+

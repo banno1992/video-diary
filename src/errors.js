@@ -11,6 +11,7 @@ export function redact(input) {
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED_TOKEN]')
     .replace(/\bya29\.[A-Za-z0-9._-]+/g, '[REDACTED_TOKEN]')
     .replace(/https?:\/\/([a-z0-9.-]*googleusercontent\.com)\/[^\s)'"=]+(=[a-z0-9-]+)?/gi, (_, host, param = '') => `https://${host}/[redacted-media-url]${param}`)
+    .replace(/https?%3A%2F%2F([a-z0-9.-]*googleusercontent\.com)%2F[^\s&)'"]+/gi, (_, host) => `https://${host}/[redacted-media-url]`)
     .replace(/upload_id=[^\s&)'"]+/gi, 'upload_id=[redacted]');
 }
 
