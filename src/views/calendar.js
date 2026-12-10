@@ -4,7 +4,7 @@ import { appState } from '../state.js';
 import { h, fill, toast, errorToast, confirmDialog } from '../ui.js';
 import { icon } from '../icons.js';
 import { rangeKeys, fromKey, diffDays, monthName, weekdayName, todayKey, addDays } from '../dates.js';
-import { usedSourceIds } from './inbox.js';
+import { usedSourceIds, importButtons } from './inbox.js';
 import { nextDayToFill } from './day.js';
 import { openWatchModal } from './watch.js';
 import { planAutofill, runAutofill } from '../autofill.js';
@@ -291,6 +291,9 @@ export async function calendarView() {
     fabText.textContent = waitingDaysCount > 0
       ? `Fill (${waitingDaysCount})`
       : (todayInRange && !todayFilled ? 'Today' : 'Add clip');
+    // Adding media has its own floating buttons now, so only show this one
+    // when there's a day to fill.
+    fab.hidden = !(waitingDaysCount > 0 || (todayInRange && !todayFilled));
     fab.title = waitingDaysCount > 0
       ? 'Fill next day from inbox'
       : (todayInRange && !todayFilled ? "Pick today's second" : 'Add media to inbox');
@@ -425,9 +428,12 @@ export async function calendarView() {
   };
   window.addEventListener('vd-jobs', onJob);
   window.addEventListener('vd-inbox-changed', onInboxChanged);
+  // Add / Google Photos, floating bottom-left. The calendar refreshes itself
+  // when the import finishes ('vd-inbox-changed').
+  const importFab = importButtons(() => {}, { compact: 'fab' });
   return {
     el,
-    fab,
+    fab: [importFab, fab],
     cleanup: () => {
       window.removeEventListener('vd-jobs', onJob);
       window.removeEventListener('vd-inbox-changed', onInboxChanged);

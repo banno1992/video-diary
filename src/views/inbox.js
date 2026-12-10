@@ -147,6 +147,19 @@ export function importButtons(onAdded, { compact = false } = {}) {
     },
   }, compact ? 'Google Photos' : 'Google Photos picker');
 
+  // Floating version for the calendar: stays put while you scroll.
+  if (compact === 'fab') {
+    photosBtn.className = 'import-fab-btn';
+    photosBtn.replaceChildren(icon('photos', 17), h('span', {}, 'Photos'));
+    photosBtn.title = 'Add from Google Photos';
+    return h('div', { class: 'import-fab' },
+      fileInput,
+      G.isConfigured() ? photosBtn : null,
+      h('button', { class: 'import-fab-btn solid', title: 'Add photos or videos', onclick: () => fileInput.click() },
+        icon('plus', 17), h('span', {}, 'Add')),
+    );
+  }
+
   if (compact) {
     return h('div', { class: 'row' },
       fileInput,

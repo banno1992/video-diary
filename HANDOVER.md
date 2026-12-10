@@ -384,3 +384,13 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
 
 
 
+
+## 35. Add / Google Photos buttons float on the calendar (Claude, 10 Dec 2026)
+
+- `src/views/inbox.js` `importButtons(onAdded, { compact: 'fab' })` gives a new floating variant: a `.import-fab` pill group holding "Photos" (Google Photos picker, only when a Client ID is configured) and "+ Add" (file picker). It uses the same import code as the Inbox, so undated matching, background pills and `vd-inbox-changed` all apply.
+- `src/views/calendar.js`:
+  - Returns `fab: [importFab, fab]`. The import group sits bottom-left and the existing Fill/Today FAB bottom-right, so both stay visible wherever you've scrolled to.
+  - The right FAB is now hidden when there's nothing to fill and today is done; its old "Add clip" fallback is covered by the new buttons.
+  - The calendar already refreshes on `vd-inbox-changed`.
+- `src/main.js`: `view.fab` may be an array; on route change it removes `.sheet-fab, .import-fab`.
+- `src/styles.css`: `.import-fab`, `.import-fab-btn`, `.sheet-fab[hidden]`. On desktop (≥860px) the group is sticky, bottom-left.

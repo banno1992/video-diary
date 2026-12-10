@@ -415,6 +415,33 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .bottomnav { display: none; }
 }
 
+/* Floating Add / Google Photos buttons on the calendar (bottom-left) */
+.import-fab {
+  position: fixed;
+  left: 16px;
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 14px);
+  z-index: 14;
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 18px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 22px rgba(39, 36, 30, 0.18);
+}
+.import-fab-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 40px; padding: 0 14px; border: 0; border-radius: 14px;
+  background: transparent; color: var(--ink);
+  font-size: 0.85rem; font-weight: 700; cursor: pointer;
+}
+.import-fab-btn.solid { background: var(--sage); color: #fff; }
+.import-fab-btn:active { transform: scale(0.96); }
+.sheet-fab[hidden] { display: none; }
+@media (min-width: 860px) {
+  .import-fab { position: sticky; float: left; bottom: 20px; margin-top: -54px; margin-left: 20px; }
+}
+
 /* Floating Rounded-Square Olive "+" FAB */
 .sheet-fab {
   position: fixed;

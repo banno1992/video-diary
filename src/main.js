@@ -139,7 +139,7 @@ async function route() {
   cleanup = null;
   releaseUrls();
   // Remove any floating action buttons attached to the sheet by the previous view.
-  for (const fab of sheet.querySelectorAll('.sheet-fab')) fab.remove();
+  for (const fab of sheet.querySelectorAll('.sheet-fab, .import-fab')) fab.remove();
   main.replaceChildren();
   appState.setHero();
   window.scrollTo(0, 0);
@@ -172,7 +172,7 @@ async function route() {
       return;
     }
     main.append(view.el || view);
-    if (view.fab) sheet.append(view.fab);
+    if (view.fab) sheet.append(...[].concat(view.fab));
     cleanup = view.cleanup || null;
   } catch (err) {
     if (seq !== routeSeq) return;
