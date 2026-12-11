@@ -108,22 +108,46 @@ export function importButtons(onAdded, { compact = false } = {}) {
   const photosBtn = h('button', {
     class: compact ? 'hero-btn' : 'btn',
     onclick: async () => {
+      // Modal only while picking; downloading runs as a pill at the top so
+      // the app stays usable, and files go into the inbox a few at a time.
       const prog = progressDialog('Google Photos', { cancellable: true });
+      let modalOpen = true;
+      const closeModal = () => { if (modalOpen) { prog.close(); modalOpen = false; } };
+      let pill = null, release = null;
+      let batch = [];
+      const added = [];
+      const flush = async () => {
+        if (!batch.length) return;
+        const b = batch; batch = [];
+        added.push(...await importWithProgress(b));
+      };
       try {
         if (!G.isSignedIn()) await G.signIn();
         // Picked items already in the inbox without a date just get their date.
         const undated = await undatedByStem();
         const dated = [];
-        const { files, failed } = await G.pickFromGooglePhotos({
-          onStatus: (s) => prog.update(null, s),
+        const { failed } = await G.pickFromGooglePhotos({
+          onStatus: (s, f) => {
+            if (!pill) return prog.update(null, s);
+            const m = s.match(/^Downloading (\d+) of (\d+)/);
+            pill.update(f ?? null, m ? `${m[1]}/${m[2]}` : '(retrying)');
+          },
           signal: prog.signal,
           skip: (it) => {
             const id = undated.get(stem(G.pickedName(it)));
             if (id && G.pickedTime(it)) dated.push([id, G.pickedTime(it)]);
             return !!id;
           },
+          onPicked: (n) => {
+            closeModal();
+            if (n) { pill = backgroundProgress('Downloading'); keepAwake().then((r) => { release = r; }); }
+          },
+          onFile: async (file) => {
+            batch.push(file);
+            if (batch.length >= 4) await flush();
+          },
         });
-        prog.close();
+        await flush();
         for (const [id, when] of dated) await M.setItemDates([id], when, { from: 'google' });
         if (dated.length) {
           toast(`Found the date for ${dated.length} item${dated.length === 1 ? '' : 's'} already in the inbox`);
@@ -132,9 +156,10 @@ export function importButtons(onAdded, { compact = false } = {}) {
         if (failed.length) {
           toast(`${failed.length} couldn't be downloaded: ${failed[0]}`, { error: true, ms: 10000, log: false });
         }
-        if (files.length) onAdded(await importWithProgress(files));
+        if (added.length) onAdded(added);
       } catch (err) {
-        prog.close();
+        await flush().catch(() => {});
+        if (added.length) onAdded(added);
         if (/Failed to fetch|NetworkError|CORS/i.test(err.message)) {
           errorToast(new Error('Google blocked the download in the browser. Use Share from the Google Photos app instead.'), {
             source: 'Google Photos Picker',
@@ -143,6 +168,10 @@ export function importButtons(onAdded, { compact = false } = {}) {
         } else {
           errorToast(err, { source: 'Google Photos Picker' });
         }
+      } finally {
+        closeModal();
+        pill?.close();
+        release?.();
       }
     },
   }, compact ? 'Google Photos' : 'Google Photos picker');

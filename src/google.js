@@ -266,20 +266,26 @@ export async function pickGooglePhotosItems({ onStatus, signal } = {}) {
     s = await (await gfetch(`${PICKER}/sessions/${session.id}`)).json();
   }
 
-  const items = [];
-  let pageToken = '';
-  do {
-    const url = `${PICKER}/mediaItems?sessionId=${session.id}&pageSize=100${pageToken ? '&pageToken=' + pageToken : ''}`;
-    const page = await (await gfetch(url)).json();
-    items.push(...(page.mediaItems || []));
-    pageToken = page.nextPageToken;
-  } while (pageToken);
+  const list = async () => {
+    const out = [];
+    let pageToken = '';
+    do {
+      const url = `${PICKER}/mediaItems?sessionId=${session.id}&pageSize=100${pageToken ? '&pageToken=' + pageToken : ''}`;
+      const page = await (await gfetch(url)).json();
+      out.push(...(page.mediaItems || []));
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    return out;
+  };
+  const items = await list();
 
   await rememberGoogleDates(items);
 
   // Call close() once done with the items (their download links need the session).
   const close = () => gfetch(`${PICKER}/sessions/${session.id}`, { method: 'DELETE' }).catch(() => {});
-  return { items, close };
+  // Download links (baseUrl) expire after 60 minutes; listing again gives fresh ones.
+  const refresh = list;
+  return { items, close, refresh };
 }
 
 export const pickedName = (it) => it.mediaFile?.filename || '';
@@ -334,10 +340,48 @@ async function fetchPhotosMedia(mediaUrl) {
   return gfetch(mediaUrl);
 }
 
-export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
-  const { items: all, close } = await pickGooglePhotosItems({ onStatus, signal });
+// Downloads the picked items one by one. Long batches used to fail after an
+// hour (download links expire) or on a dropped connection, so:
+//  - links are refreshed every 45 minutes, and straight away on a 401/403;
+//  - network errors are retried twice, with a pause;
+//  - with `onFile`, each file is handed over as soon as it arrives (and not
+//    kept in memory), so a big batch doesn't pile up on the phone.
+// `onPicked(count)` fires once picking is done and downloading starts.
+export async function pickFromGooglePhotos({ onStatus, signal, skip, onFile, onPicked } = {}) {
+  const { items: all, close, refresh } = await pickGooglePhotosItems({ onStatus, signal });
   // `skip(item)` lets the caller handle some picks without downloading them.
   const items = skip ? all.filter((it) => !skip(it)) : all;
+  onPicked?.(items.length);
+  let listedAt = Date.now();
+  const fresh = new Map(items.map((it) => [it.id, it]));
+  const relist = async () => {
+    for (const it of await refresh()) fresh.set(it.id, it);
+    listedAt = Date.now();
+  };
+  const download = async (it, video) => {
+    let relisted = false;
+    for (let attempt = 0; ; attempt++) {
+      if (Date.now() - listedAt > 45 * 60_000) await relist();
+      const mf = (fresh.get(it.id) || it).mediaFile || {};
+      try {
+        const r = await fetchPhotosMedia(`${mf.baseUrl}=${video ? 'dv' : 'd'}`);
+        return await r.blob();
+      } catch (err) {
+        if ((err?.status === 403 || err?.status === 401) && !relisted) {
+          relisted = true;
+          await relist().catch(() => {});
+          continue;
+        }
+        const network = !err?.status && /Failed to fetch|NetworkError|network|aborted/i.test(err?.message || '');
+        if (network && attempt < 2) {
+          onStatus?.(`Connection dropped, retrying ${mf.filename || 'item'}…`);
+          await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
+  };
   const files = [];
   const failed = [];
   for (let i = 0; i < items.length; i++) {
@@ -345,19 +389,19 @@ export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
     const mf = it.mediaFile || {};
     const video = it.type === 'VIDEO';
     const procStatus = mf.mediaFileMetadata?.videoMetadata?.processingStatus;
-    onStatus?.(`Downloading ${i + 1} of ${items.length}…`);
+    onStatus?.(`Downloading ${i + 1} of ${items.length}…`, i / items.length);
     try {
       if (video && procStatus && procStatus !== 'READY') {
         throw new Error(`still processing in Google Photos (${procStatus})`);
       }
-      const r = await fetchPhotosMedia(`${mf.baseUrl}=${video ? 'dv' : 'd'}`);
-      const blob = await r.blob();
+      const blob = await download(it, video);
       const file = new File([blob], mf.filename || (video ? 'video.mp4' : 'photo.jpg'), {
         type: mf.mimeType || blob.type,
         lastModified: it.createTime ? Date.parse(it.createTime) : Date.now(),
       });
       if (it.createTime) file.takenAtHint = Date.parse(it.createTime);
-      files.push(file);
+      if (onFile) await onFile(file);
+      else files.push(file);
     } catch (err) {
       const hasProxy = !!photosProxyUrl();
       const isCors = /Failed to fetch|NetworkError|CORS/i.test(err?.message || '');
@@ -378,7 +422,7 @@ export async function pickFromGooglePhotos({ onStatus, signal, skip } = {}) {
       });
       const reason = isCors
         ? (hasProxy
-          ? 'Could not reach your Google Photos proxy (check the URL in Settings)'
+          ? 'The connection dropped while downloading (tried 3 times). Try this one again.'
           : 'Needs the Google Photos video proxy (set up in Settings → Google Photos video proxy)')
         : (err?.message || String(err));
       failed.push(`${mf.filename || 'item'}: ${reason}`);

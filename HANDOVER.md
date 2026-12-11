@@ -394,3 +394,19 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - The calendar already refreshes on `vd-inbox-changed`.
 - `src/main.js`: `view.fab` may be an array; on route change it removes `.sheet-fab, .import-fab`.
 - `src/styles.css`: `.import-fab`, `.import-fab-btn`, `.sheet-fab[hidden]`. On desktop (≥860px) the group is sticky, bottom-left.
+
+## 36. Google Photos downloads survive long batches and dropped connections (Claude, 11 Dec 2026)
+
+- **What the error log showed:** one long Picker download run (about an hour). It had a few "Failed to fetch" errors along the way, then every remaining item failed with 403 within a second. Picker `baseUrl`s expire 60 minutes after listing. A single dropped connection also failed an item outright. All files were held in memory until the end, then imported in one go.
+- **`src/google.js`:**
+  - `pickGooglePhotosItems()` now also returns `refresh()`, which re-lists the session's media items to get fresh `baseUrl`s.
+  - `pickFromGooglePhotos({ onStatus, signal, skip, onFile, onPicked })`:
+    - Re-lists every 45 minutes, and once straight away on a 401/403, then retries that item.
+    - Retries network errors twice (3 s, then 6 s).
+    - With `onFile(file)`, hands each file over as it arrives instead of collecting them. `onPicked(n)` fires when picking ends.
+    - `onStatus(text, fraction)` now passes a fraction.
+    - The network-failure message no longer blames the proxy URL.
+- **`src/views/inbox.js` Photos button (also used by the calendar's floating Photos button):**
+  - The modal shows only while picking. Downloading shows as a "Downloading 3/40" pill and holds a wake lock.
+  - Files are imported 4 at a time with `importWithProgress`, so memory stays low and partial progress is kept if something fails.
+- Tested in headless Chrome with mocked Picker/proxy endpoints: one item's connection dropped once and one item returned 403 until re-listed. All 6 imported with Google's dates, the items were re-listed once, and there were no errors.
