@@ -951,8 +951,12 @@ export async function dayView(key, params) {
     const used = usedSourceIds();
     const others = items.filter((i) => i.dayKey !== key);
     let hideUsed = true;
+    // 'near': closest days first, alternating after/before (11th, 9th, 12th, 8th…)
+    // 'date': oldest to newest. Remembered between visits.
+    let sortBy = localStorage.getItem('otherDaysSort') === 'date' ? 'date' : 'near';
 
     const listHost = h('div', { class: 'sheet-modal-list' });
+    const sortHost = h('div');
     const close = () => {
       window.removeEventListener('keydown', onKey);
       modal.remove();
@@ -972,9 +976,17 @@ export async function dayView(key, params) {
         if (!groups.has(it.dayKey)) groups.set(it.dayKey, []);
         groups.get(it.dayKey).push(it);
       }
-      fill(listHost, ...[...groups].map(([k, its]) => h('section', { class: 'group' },
-        h('h4', {}, dayLabel(k)),
-        h('div', { class: 'tiles' }, its.map((it) => thumbTile(it, {
+      const dist = (k) => diffDays(key, k); // + after this day, - before
+      const order = [...groups.keys()].sort(sortBy === 'near'
+        ? (a, b) => Math.abs(dist(a)) - Math.abs(dist(b)) || dist(b) - dist(a)
+        : (a, b) => (a < b ? -1 : 1));
+      const away = (k) => {
+        const d = dist(k), n = Math.abs(d);
+        return `${n} day${n === 1 ? '' : 's'} ${d > 0 ? 'after' : 'before'}`;
+      };
+      fill(listHost, ...order.map((k) => [k, groups.get(k)]).map(([k, its]) => h('section', { class: 'group' },
+        h('h4', {}, dayLabel(k), sortBy === 'near' && h('span', { class: 'muted small away' }, ` · ${away(k)}`)),
+        h('div', { class: 'tiles' }, [...its].sort((x, y) => x.takenAt - y.takenAt).map((it) => thumbTile(it, {
           used: used.has(it.id),
           onclick: async () => {
             close();
@@ -982,6 +994,23 @@ export async function dayView(key, params) {
           },
         }))),
       )));
+    }
+
+    function renderSort() {
+      fill(sortHost, h('div', { class: 'seg-tabs other-sort', role: 'tablist', 'aria-label': 'Sort other days' },
+        [['near', 'Nearest'], ['date', 'By date']].map(([id, lbl]) => h('button', {
+          role: 'tab',
+          'aria-selected': String(sortBy === id),
+          class: `seg-tab${sortBy === id ? ' active' : ''}`,
+          onclick: () => {
+            sortBy = id;
+            localStorage.setItem('otherDaysSort', id);
+            renderSort();
+            renderList();
+            listHost.scrollTop = 0;
+          },
+        }, lbl)),
+      ));
     }
 
     const hideChk = h('input', {
@@ -1002,10 +1031,14 @@ export async function dayView(key, params) {
         h('h3', {}, `Other days (${others.length})`),
         h('button', { class: 'icon-ghost', 'aria-label': 'Close', onclick: close }, icon('close', 18)),
       ),
-      h('label', { class: 'check small muted' }, hideChk, 'Hide items already used'),
+      h('div', { class: 'row between wrap other-tools' },
+        sortHost,
+        h('label', { class: 'check small muted' }, hideChk, 'Hide items already used'),
+      ),
       listHost,
     ));
 
+    renderSort();
     renderList();
     document.body.append(modal);
   }

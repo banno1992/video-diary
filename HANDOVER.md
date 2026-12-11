@@ -410,3 +410,11 @@ No changes were made to `src/google.js`, `src/sync.js`, `src/config.js`, `src/db
   - The modal shows only while picking. Downloading shows as a "Downloading 3/40" pill and holds a wake lock.
   - Files are imported 4 at a time with `importWithProgress`, so memory stays low and partial progress is kept if something fails.
 - Tested in headless Chrome with mocked Picker/proxy endpoints: one item's connection dropped once and one item returned 403 until re-listed. All 6 imported with Google's dates, the items were re-listed once, and there were no errors.
+
+## 37. "Other days" sheet: Nearest / By date toggle (Claude, 11 Dec 2026)
+
+- `src/views/day.js` `openOtherDaysModal()` has a new segmented toggle (`.other-sort`) next to "Hide items already used".
+  - **Nearest** (default) sorts day groups by distance from the day being edited, after before before on ties (editing 10 Aug gives 11, 9, 12, 8, 13, 7…). Each header gets "· N days after/before".
+  - **By date** sorts oldest to newest.
+- The choice is remembered in `localStorage.otherDaysSort` (`'near' | 'date'`). Within a day, items are listed oldest first.
+- `src/styles.css`: `.other-tools`, `.other-sort`, `.group h4 .away`.

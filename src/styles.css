@@ -1843,3 +1843,8 @@ body:has(.toast:not(.error)) .toast.error {
 }
 
 
+
+/* Other days sheet: Nearest / By date toggle */
+.other-tools { gap: 8px; margin: 6px 0 4px; align-items: center; }
+.other-sort .seg-tab { padding: 6px 12px; font-size: 0.82rem; }
+.group h4 .away { font-weight: 500; }
